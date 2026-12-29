@@ -53,6 +53,7 @@ impl Compositor {
                 serial: SERIAL_COUNTER.next_serial(),
                 time,
             };
+            self.input.has_open_touch_frame = true;
             touch.down(self, Some((surface, origin)), &down);
         } else if self.input.pointing_finger.is_none() {
             self.input.pointing_finger = Some(slot);
@@ -74,6 +75,7 @@ impl Compositor {
                 location: place,
                 time,
             };
+            self.input.has_open_touch_frame = true;
             touch.motion(self, None, &motion);
         }
     }
@@ -87,12 +89,14 @@ impl Compositor {
             self.button_changed(BUTTON_LEFT, ButtonState::Released, time);
         } else if let Some(touch) = self.seat.get_touch() {
             let serial = SERIAL_COUNTER.next_serial();
+            self.input.has_open_touch_frame = true;
             touch.up(self, &UpEvent { slot, serial, time });
         }
     }
 
     pub(crate) fn touch_frame(&mut self) {
-        if let Some(touch) = self.seat.get_touch() {
+        let is_open = std::mem::take(&mut self.input.has_open_touch_frame);
+        if let Some(touch) = self.seat.get_touch().filter(|_| is_open) {
             touch.frame(self);
         }
     }

@@ -291,7 +291,11 @@ impl Compositor {
     fn add_pointer_pictures(&mut self, renderer: &mut GlesRenderer, view: View, elements: &mut Vec<SceneElement>) {
         let position = self.pointer.current_location();
         let scale = view.scale;
-        if let (CursorImageStatus::Named(icon), Some(pictures)) = (&self.cursor, &mut self.cursor_pictures) {
+        // Fingers need no pointer.
+        let is_shown = !self.input.is_touched;
+        if let (true, CursorImageStatus::Named(icon), Some(pictures)) =
+            (is_shown, &self.cursor, &mut self.cursor_pictures)
+        {
             let picture = pictures.picture(*icon, scale);
             let corner: Point<i32, Physical> = view.place(position) - picture.hotspot;
             let element = MemoryRenderBufferRenderElement::from_buffer(
@@ -314,7 +318,7 @@ impl Compositor {
                 render_elements_from_surface_tree(renderer, surface, corner, scale, 1.0, kind);
             elements.extend(parts);
         };
-        if let CursorImageStatus::Surface(surface) = &self.cursor {
+        if let (true, CursorImageStatus::Surface(surface)) = (is_shown, &self.cursor) {
             let hotspot = with_states(surface, |states| {
                 let attributes = states.data_map.get::<CursorImageSurfaceData>()?.lock().ok()?;
                 Some(attributes.hotspot)

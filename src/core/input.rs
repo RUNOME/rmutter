@@ -103,6 +103,8 @@ pub(crate) struct InputState {
     pub is_touched: bool,
     /// Fingers the shell used, so programs do not see them.
     pub used_fingers: HashSet<TouchSlot>,
+    /// Whether programs wait for the end of a group of touch events.
+    pub has_open_touch_frame: bool,
     /// The finger that is used as a mouse.
     pub pointing_finger: Option<TouchSlot>,
     /// How far the fingers went that swipe over the desktop.
@@ -127,6 +129,7 @@ impl Default for InputState {
             last_place: None,
             is_touched: false,
             used_fingers: HashSet::new(),
+            has_open_touch_frame: false,
             pointing_finger: None,
             swipe: None,
         }
