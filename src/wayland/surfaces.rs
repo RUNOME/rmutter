@@ -1,0 +1,163 @@
+//! Surfaces, their pictures and what has the input focus.
+
+use smithay::{
+    backend::{
+        allocator::dmabuf::Dmabuf,
+        renderer::{
+            ImportDma,
+            utils::{on_commit_buffer_handler, with_renderer_surface_state},
+        },
+    },
+    desktop::PopupKind,
+    input::{Seat, SeatHandler, SeatState, pointer::CursorImageStatus, tablet::TabletSeatHandler},
+    reexports::wayland_server::{
+        Client, Resource,
+        protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface},
+    },
+    wayland::{
+        buffer::BufferHandler,
+        compositor::{
+            CompositorClientState, CompositorHandler, CompositorState, get_parent, is_sync_subsurface, with_states,
+        },
+        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        fractional_scale::{FractionalScaleHandler, with_fractional_scale},
+        output::OutputHandler,
+        pointer_constraints::PointerConstraintsHandler,
+        selection::{data_device::set_data_device_focus, primary_selection::set_primary_focus},
+        shm::{ShmHandler, ShmState},
+    },
+};
+use tracing::warn;
+
+use crate::core::state::{ClientState, Compositor};
+
+impl BufferHandler for Compositor {
+    fn buffer_destroyed(&mut self, _buffer: &WlBuffer) {}
+}
+
+impl CompositorHandler for Compositor {
+    fn compositor_state(&mut self) -> &mut CompositorState {
+        &mut self.protocols.compositor
+    }
+
+    fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        &client
+            .get_data::<ClientState>()
+            .expect("every client is created with its state")
+            .compositor
+    }
+
+    fn commit(&mut self, surface: &WlSurface) {
+        on_commit_buffer_handler::<Self>(surface);
+        if !is_sync_subsurface(surface) {
+            let mut root = surface.clone();
+            while let Some(parent) = get_parent(&root) {
+                root = parent;
+            }
+            self.root_committed(&root);
+        }
+        self.popups.commit(surface);
+        self.popup_committed(surface);
+        self.queue_redraw();
+    }
+}
+
+impl Compositor {
+    /// Handles a commit of a window, including its first and last picture.
+    fn root_committed(&mut self, root: &WlSurface) {
+        let Some(id) = self.window_of(root) else {
+            return;
+        };
+        let Some(managed) = self.window(id) else {
+            return;
+        };
+        let is_mapped = managed.is_mapped;
+        managed.window.on_commit();
+        let needs_configure = managed
+            .window
+            .toplevel()
+            .is_some_and(|toplevel| !toplevel.is_initial_configure_sent());
+        let has_picture = with_renderer_surface_state(root, |state| state.buffer().is_some()).unwrap_or(false);
+        match (is_mapped, has_picture) {
+            (false, true) => self.map_window(id),
+            (true, false) => self.unmap_window(id),
+            (true, true) => self.window_drawn(id),
+            (false, false) if needs_configure => self.send_first_configure(id),
+            (false, false) => {}
+        }
+    }
+
+    fn popup_committed(&mut self, surface: &WlSurface) {
+        if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(surface)
+            && !popup.is_initial_configure_sent()
+            && let Err(error) = popup.send_configure()
+        {
+            warn!(%error, "Could not place a popup");
+        }
+    }
+}
+
+impl ShmHandler for Compositor {
+    fn shm_state(&self) -> &ShmState {
+        &self.protocols.shm
+    }
+}
+
+impl DmabufHandler for Compositor {
+    fn dmabuf_state(&mut self) -> &mut DmabufState {
+        &mut self.protocols.dmabuf
+    }
+
+    fn dmabuf_imported(&mut self, _global: &DmabufGlobal, dmabuf: Dmabuf, notifier: ImportNotifier) {
+        let is_usable = self
+            .backend
+            .as_mut()
+            .is_some_and(|backend| backend.renderer().import_dmabuf(&dmabuf, None).is_ok());
+        if !is_usable {
+            notifier.failed();
+        } else if let Err(error) = notifier.successful::<Self>() {
+            warn!(%error, "A program left before its picture was accepted");
+        }
+    }
+}
+
+impl FractionalScaleHandler for Compositor {
+    fn new_fractional_scale(&mut self, surface: WlSurface) {
+        let Some(output) = &self.output else {
+            return;
+        };
+        let scale = output.current_scale().fractional_scale();
+        with_states(&surface, |states| {
+            with_fractional_scale(states, |fractional| fractional.set_preferred_scale(scale));
+        });
+    }
+}
+
+impl SeatHandler for Compositor {
+    type KeyboardFocus = WlSurface;
+    type PointerFocus = WlSurface;
+    type TouchFocus = WlSurface;
+
+    fn seat_state(&mut self) -> &mut SeatState<Self> {
+        &mut self.protocols.seat
+    }
+
+    fn focus_changed(&mut self, seat: &Seat<Self>, focus: Option<&WlSurface>) {
+        let client = focus.and_then(|surface| self.display.get_client(surface.id()).ok());
+        set_data_device_focus(&self.display, seat, client.clone());
+        set_primary_focus(&self.display, seat, client);
+    }
+
+    fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
+        self.cursor = image;
+        self.queue_redraw();
+    }
+}
+
+impl TabletSeatHandler for Compositor {
+    type ToolFocus = WlSurface;
+}
+
+impl PointerConstraintsHandler for Compositor {}
+
+impl OutputHandler for Compositor {}

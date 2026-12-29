@@ -1,0 +1,48 @@
+//! What a desktop shell provides to the compositor.
+
+use smithay::input::keyboard::Keysym;
+
+use super::{input::MouseButton, keybindings::ShellAction, placement::Insets, state::Compositor};
+use crate::compositor::Actor;
+
+/// A key pressed while the shell has the keyboard.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyPress {
+    pub key: Keysym,
+    /// The character the key types, if any.
+    pub character: Option<char>,
+}
+
+/// Draws the desktop and reacts to input that is not for a program.
+pub trait Shell {
+    /// Returns the space at the screen edges that windows leave free.
+    fn insets(&self) -> Insets;
+
+    /// Returns everything on the screen, front to back.
+    fn paint(&mut self, compositor: &mut Compositor, screen: rtk::Size, scale: f32) -> Vec<Actor>;
+
+    /// Returns whether the next frame will differ without any input.
+    fn is_animating(&self) -> bool;
+
+    /// Returns whether key presses go to the shell instead of the focused window.
+    fn has_keyboard(&self) -> bool;
+
+    /// Returns whether the pointer is over something the shell drew.
+    fn pointer_moved(&mut self, compositor: &mut Compositor, position: rtk::Point) -> bool;
+
+    /// Returns whether the shell used the button.
+    fn button(
+        &mut self,
+        compositor: &mut Compositor,
+        position: rtk::Point,
+        button: MouseButton,
+        is_pressed: bool,
+    ) -> bool;
+
+    /// Scrolls by a number of wheel notches and returns whether the shell used it.
+    fn scrolled(&mut self, compositor: &mut Compositor, position: rtk::Point, notches: f64) -> bool;
+
+    fn key(&mut self, compositor: &mut Compositor, press: KeyPress);
+
+    fn action(&mut self, compositor: &mut Compositor, action: ShellAction);
+}

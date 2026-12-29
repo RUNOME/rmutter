@@ -1,0 +1,58 @@
+//! The Wayland protocols programs can use.
+
+mod data;
+mod surfaces;
+mod xdg_shell;
+
+use smithay::{
+    input::SeatState,
+    reexports::wayland_server::DisplayHandle,
+    wayland::{
+        compositor::CompositorState,
+        cursor_shape::CursorShapeManagerState,
+        dmabuf::DmabufState,
+        fractional_scale::FractionalScaleManagerState,
+        output::OutputManagerState,
+        selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
+        shell::xdg::XdgShellState,
+        shm::ShmState,
+        single_pixel_buffer::SinglePixelBufferState,
+        viewporter::ViewporterState,
+        xdg_activation::XdgActivationState,
+    },
+};
+
+use crate::core::state::Compositor;
+
+pub(crate) struct Protocols {
+    pub compositor: CompositorState,
+    pub data_device: DataDeviceState,
+    pub dmabuf: DmabufState,
+    pub primary_selection: PrimarySelectionState,
+    pub seat: SeatState<Compositor>,
+    pub shm: ShmState,
+    pub xdg_activation: XdgActivationState,
+    pub xdg_shell: XdgShellState,
+}
+
+impl Protocols {
+    pub fn new(display: &DisplayHandle) -> Self {
+        CursorShapeManagerState::new::<Compositor>(display);
+        FractionalScaleManagerState::new::<Compositor>(display);
+        OutputManagerState::new_with_xdg_output::<Compositor>(display);
+        SinglePixelBufferState::new::<Compositor>(display);
+        ViewporterState::new::<Compositor>(display);
+        Self {
+            compositor: CompositorState::new::<Compositor>(display),
+            data_device: DataDeviceState::new::<Compositor>(display),
+            dmabuf: DmabufState::new(),
+            primary_selection: PrimarySelectionState::new::<Compositor>(display),
+            seat: SeatState::new(),
+            shm: ShmState::new::<Compositor>(display, Vec::new()),
+            xdg_activation: XdgActivationState::new::<Compositor>(display),
+            xdg_shell: XdgShellState::new::<Compositor>(display),
+        }
+    }
+}
+
+smithay::delegate_dispatch2!(Compositor);

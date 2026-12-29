@@ -1,0 +1,164 @@
+//! Decides where windows go.
+
+use smithay::utils::{Logical, Point, Rectangle, Size};
+
+use super::window::{Placement, Side};
+
+/// Distance between windows that would otherwise open on top of each other.
+const CASCADE_STEP_PX: i32 = 36;
+/// Share of the work area above which a new window opens maximized.
+const AUTO_MAXIMIZE_SHARE: f64 = 0.8;
+/// Largest share of each side of the work area that such a window takes once it is restored.
+const RESTORED_SHARE: f64 = 0.75;
+/// Distance from the edge of the screen at which a dragged window snaps.
+const SNAP_DISTANCE_PX: f64 = 4.0;
+
+type Area = Rectangle<i32, Logical>;
+
+/// Space at the edges of the screen that windows leave free.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Insets {
+    pub top: i32,
+    pub bottom: i32,
+}
+
+impl Insets {
+    pub fn within(self, screen: Area) -> Area {
+        let height = (screen.size.h - self.top - self.bottom).max(1);
+        Rectangle::new(
+            (screen.loc.x, screen.loc.y + self.top).into(),
+            (screen.size.w, height).into(),
+        )
+    }
+}
+
+/// Returns the area a placement fills, or None when the window picks its own.
+pub fn placed_area(placement: Placement, work_area: Area, screen: Area) -> Option<Area> {
+    let half = work_area.size.w / 2;
+    match placement {
+        Placement::Floating => None,
+        Placement::Maximized => Some(work_area),
+        Placement::Fullscreen => Some(screen),
+        Placement::Tiled(Side::Left) => Some(Rectangle::new(work_area.loc, (half, work_area.size.h).into())),
+        Placement::Tiled(Side::Right) => Some(Rectangle::new(
+            (work_area.loc.x + half, work_area.loc.y).into(),
+            (work_area.size.w - half, work_area.size.h).into(),
+        )),
+    }
+}
+
+/// Centers a new window and steps aside for windows that already start there.
+pub fn first_position(size: Size<i32, Logical>, work_area: Area, taken: &[Point<i32, Logical>]) -> Point<i32, Logical> {
+    let centered = |start: i32, room: i32, length: i32| start + ((room - length) / 2).max(0);
+    let mut position: Point<i32, Logical> = (
+        centered(work_area.loc.x, work_area.size.w, size.w),
+        centered(work_area.loc.y, work_area.size.h, size.h),
+    )
+        .into();
+    while taken.contains(&position) {
+        let next = position + Point::from((CASCADE_STEP_PX, CASCADE_STEP_PX));
+        let fits = next.x + size.w <= work_area.loc.x + work_area.size.w
+            && next.y + size.h <= work_area.loc.y + work_area.size.h;
+        if !fits {
+            break;
+        }
+        position = next;
+    }
+    position
+}
+
+pub fn opens_maximized(size: Size<i32, Logical>, work_area: Area) -> bool {
+    let area = |size: Size<i32, Logical>| f64::from(size.w) * f64::from(size.h);
+    area(size) >= area(work_area.size) * AUTO_MAXIMIZE_SHARE
+}
+
+/// Returns the frame a window goes back to when it was too large to open at its own size.
+pub fn comfortable_frame(size: Size<i32, Logical>, work_area: Area) -> Area {
+    let limited = |length: i32, room: i32| length.min((f64::from(room) * RESTORED_SHARE).round() as i32);
+    let size = Size::from((limited(size.w, work_area.size.w), limited(size.h, work_area.size.h)));
+    Rectangle::new(first_position(size, work_area, &[]), size)
+}
+
+/// Returns the placement a window takes when it is dropped at a position.
+pub fn snap_target(pointer: Point<f64, Logical>, work_area: Area) -> Option<Placement> {
+    let area = work_area.to_f64();
+    if pointer.y <= area.loc.y {
+        Some(Placement::Maximized)
+    } else if pointer.x <= area.loc.x + SNAP_DISTANCE_PX {
+        Some(Placement::Tiled(Side::Left))
+    } else if pointer.x >= area.loc.x + area.size.w - SNAP_DISTANCE_PX {
+        Some(Placement::Tiled(Side::Right))
+    } else {
+        None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn screen() -> Area {
+        Rectangle::from_size((1000, 800).into())
+    }
+
+    fn work_area() -> Area {
+        Insets { top: 32, bottom: 0 }.within(screen())
+    }
+
+    #[test]
+    fn the_work_area_starts_below_the_panel() {
+        assert_eq!(work_area(), Rectangle::new((0, 32).into(), (1000, 768).into()));
+    }
+
+    #[test]
+    fn tiled_halves_cover_an_odd_width() {
+        let odd = Rectangle::new((0, 0).into(), (1001, 700).into());
+        let left = placed_area(Placement::Tiled(Side::Left), odd, odd).expect("a half has an area");
+        let right = placed_area(Placement::Tiled(Side::Right), odd, odd).expect("a half has an area");
+        assert_eq!(left.size.w + right.size.w, 1001);
+        assert_eq!(left.loc.x + left.size.w, right.loc.x);
+    }
+
+    #[test]
+    fn a_second_window_opens_beside_the_first() {
+        let size = Size::from((400, 300));
+        let first = first_position(size, work_area(), &[]);
+        let second = first_position(size, work_area(), &[first]);
+        assert_eq!(first, (300, 266).into());
+        assert_eq!(second, (336, 302).into());
+    }
+
+    #[test]
+    fn a_window_larger_than_the_screen_keeps_its_title_bar_visible() {
+        assert_eq!(first_position((2000, 2000).into(), work_area(), &[]), (0, 32).into());
+    }
+
+    #[test]
+    fn only_large_windows_open_maximized() {
+        assert!(opens_maximized((980, 700).into(), work_area()));
+        assert!(!opens_maximized((600, 400).into(), work_area()));
+    }
+
+    #[test]
+    fn a_window_that_was_too_large_is_restored_on_the_screen() {
+        let frame = comfortable_frame((4000, 300).into(), work_area());
+        assert_eq!(frame, Rectangle::new((125, 266).into(), (750, 300).into()));
+    }
+
+    #[test]
+    fn windows_snap_at_three_edges() {
+        assert_eq!(
+            snap_target((500.0, 10.0).into(), work_area()),
+            Some(Placement::Maximized)
+        );
+        assert_eq!(
+            snap_target((1.0, 400.0).into(), work_area()),
+            Some(Placement::Tiled(Side::Left))
+        );
+        assert_eq!(
+            snap_target((999.0, 400.0).into(), work_area()),
+            Some(Placement::Tiled(Side::Right))
+        );
+        assert_eq!(snap_target((500.0, 799.0).into(), work_area()), None);
+    }
+}

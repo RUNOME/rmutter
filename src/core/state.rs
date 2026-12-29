@@ -1,0 +1,338 @@
+//! The state shared by every part of the compositor.
+
+use std::{
+    fmt,
+    process::{Child, Command, Stdio},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use smithay::{
+    backend::input::InputTime,
+    desktop::PopupManager,
+    input::{
+        Seat,
+        keyboard::{KeyboardHandle, XkbConfig},
+        pointer::{CursorImageStatus, MotionEvent, PointerHandle},
+    },
+    output::Output,
+    reexports::{
+        calloop::{
+            EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken,
+            generic::Generic,
+            timer::{TimeoutAction, Timer},
+        },
+        wayland_server::{
+            Display, DisplayHandle,
+            backend::{ClientData, ClientId, DisconnectReason},
+            protocol::wl_surface::WlSurface,
+        },
+    },
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
+    wayland::{compositor::CompositorClientState, socket::ListeningSocketSource},
+};
+use tracing::{info, warn};
+
+use super::{
+    drag::Drag, input::InputState, placement::Insets, shell::Shell, window::ManagedWindow, window::WindowId,
+    workspaces::Workspaces,
+};
+use crate::{backends::nested::NestedBackend, wayland::Protocols};
+
+const KEY_REPEAT_DELAY_MS: i32 = 500;
+const KEY_REPEATS_PER_SECOND: i32 = 30;
+/// How often finished programs are collected.
+const CHILD_CHECK_INTERVAL: Duration = Duration::from_secs(5);
+
+/// Why the compositor could not start.
+#[derive(Debug)]
+pub struct StartError {
+    step: &'static str,
+    reason: String,
+}
+
+impl StartError {
+    pub(crate) fn new(step: &'static str, reason: impl fmt::Display) -> Self {
+        Self {
+            step,
+            reason: reason.to_string(),
+        }
+    }
+}
+
+impl fmt::Display for StartError {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(formatter, "could not {}: {}", self.step, self.reason)
+    }
+}
+
+impl std::error::Error for StartError {}
+
+/// Data kept for each connected program.
+#[derive(Default)]
+pub(crate) struct ClientState {
+    pub compositor: CompositorClientState,
+}
+
+impl ClientData for ClientState {
+    fn initialized(&self, _id: ClientId) {}
+    fn disconnected(&self, _id: ClientId, _reason: DisconnectReason) {}
+}
+
+pub struct Compositor {
+    pub(crate) display: DisplayHandle,
+    pub(crate) handle: LoopHandle<'static, Compositor>,
+    pub(crate) signal: LoopSignal,
+    socket_name: String,
+    pub(crate) backend: Option<NestedBackend>,
+    pub(crate) output: Option<Output>,
+    pub(crate) protocols: Protocols,
+    pub(crate) popups: PopupManager,
+    pub(crate) seat: Seat<Compositor>,
+    pub(crate) pointer: PointerHandle<Compositor>,
+    pub(crate) keyboard: KeyboardHandle<Compositor>,
+    pub(crate) input: InputState,
+    pub(crate) cursor: CursorImageStatus,
+    pub(crate) drag_icon: Option<WlSurface>,
+    pub(crate) drag: Option<Drag>,
+    /// Every window from back to front.
+    pub(crate) windows: Vec<ManagedWindow>,
+    /// Windows from most to least recently used.
+    pub(crate) focus_order: Vec<WindowId>,
+    pub(crate) focused: Option<WindowId>,
+    pub(crate) last_window_id: u64,
+    pub(crate) workspaces: Workspaces,
+    /// None while the shell itself is running.
+    shell: Option<Box<dyn Shell>>,
+    insets: Insets,
+    children: Vec<Child>,
+    redraw_timer: Option<RegistrationToken>,
+    pub(crate) start_time: Instant,
+}
+
+impl Compositor {
+    /// Runs a desktop inside a window of another desktop until the user leaves it.
+    ///
+    /// The callback runs once programs can connect.
+    pub fn run_nested(
+        shell: Box<dyn Shell>,
+        scale: f64,
+        on_ready: impl FnOnce(&mut Compositor),
+    ) -> Result<(), StartError> {
+        let mut event_loop: EventLoop<'static, Compositor> =
+            EventLoop::try_new().map_err(|error| StartError::new("create the event loop", error))?;
+        let mut state = Self::new(&event_loop, shell)?;
+        NestedBackend::start(&mut state, scale)?;
+        info!(socket = state.socket_name, "Ready for programs");
+        on_ready(&mut state);
+        event_loop
+            .run(None, &mut state, Compositor::after_events)
+            .map_err(|error| StartError::new("keep the event loop running", error))
+    }
+
+    fn new(event_loop: &EventLoop<'static, Compositor>, shell: Box<dyn Shell>) -> Result<Self, StartError> {
+        let display: Display<Compositor> =
+            Display::new().map_err(|error| StartError::new("create the Wayland display", error))?;
+        let handle = event_loop.handle();
+        let display_handle = display.handle();
+        let mut protocols = Protocols::new(&display_handle);
+        let mut seat = protocols.seat.new_wl_seat(&display_handle, "seat0");
+        let pointer = seat.add_pointer();
+        let keyboard = seat
+            .add_keyboard(XkbConfig::default(), KEY_REPEAT_DELAY_MS, KEY_REPEATS_PER_SECOND)
+            .map_err(|error| StartError::new("load the keyboard layout", error))?;
+        let socket_name = listen(display, &handle)?;
+        let timer = Timer::from_duration(CHILD_CHECK_INTERVAL);
+        handle
+            .insert_source(timer, |_, (), state| {
+                state.collect_children();
+                TimeoutAction::ToDuration(CHILD_CHECK_INTERVAL)
+            })
+            .map_err(|error| StartError::new("watch started programs", error))?;
+        Ok(Self {
+            display: display_handle,
+            handle,
+            signal: event_loop.get_signal(),
+            socket_name,
+            backend: None,
+            output: None,
+            protocols,
+            popups: PopupManager::default(),
+            seat,
+            pointer,
+            keyboard,
+            input: InputState::default(),
+            cursor: CursorImageStatus::default_named(),
+            drag_icon: None,
+            drag: None,
+            windows: Vec::new(),
+            focus_order: Vec::new(),
+            focused: None,
+            last_window_id: 0,
+            workspaces: Workspaces::default(),
+            insets: shell.insets(),
+            shell: Some(shell),
+            children: Vec::new(),
+            redraw_timer: None,
+            start_time: Instant::now(),
+        })
+    }
+
+    /// Calls the shell, which may change the compositor while it runs.
+    pub(crate) fn with_shell<T>(&mut self, call: impl FnOnce(&mut dyn Shell, &mut Compositor) -> T) -> Option<T> {
+        let mut shell = self.shell.take()?;
+        let result = call(shell.as_mut(), self);
+        self.insets = shell.insets();
+        self.shell = Some(shell);
+        Some(result)
+    }
+
+    pub(crate) fn shell_has_keyboard(&self) -> bool {
+        self.shell.as_ref().is_some_and(|shell| shell.has_keyboard())
+    }
+
+    pub(crate) fn is_shell_animating(&self) -> bool {
+        self.shell.as_ref().is_some_and(|shell| shell.is_animating())
+    }
+
+    fn after_events(&mut self) {
+        self.popups.cleanup();
+        if let Some(mut backend) = self.backend.take() {
+            backend.draw(self);
+            self.backend = Some(backend);
+        }
+        if let Err(error) = self.display.flush_clients() {
+            warn!(%error, "Could not send events to programs");
+        }
+    }
+
+    /// Draws the screen again soon.
+    pub fn queue_redraw(&mut self) {
+        self.input.needs_redraw = true;
+    }
+
+    /// Draws the screen again after a while, replacing the last request.
+    pub fn redraw_after(&mut self, delay: Duration) {
+        if let Some(token) = self.redraw_timer.take() {
+            self.handle.remove(token);
+        }
+        let timer = self.handle.insert_source(Timer::from_duration(delay), |_, (), state| {
+            state.redraw_timer = None;
+            state.queue_redraw();
+            TimeoutAction::Drop
+        });
+        match timer {
+            Ok(token) => self.redraw_timer = Some(token),
+            Err(error) => warn!(%error, "Could not schedule a redraw"),
+        }
+    }
+
+    /// Returns the whole screen in logical pixels.
+    pub fn screen(&self) -> Rectangle<i32, Logical> {
+        let size = self.output.as_ref().and_then(|output| {
+            let mode = output.current_mode()?;
+            let scale = output.current_scale().fractional_scale();
+            Some(mode.size.to_f64().to_logical(scale).to_i32_round())
+        });
+        Rectangle::from_size(size.unwrap_or_default())
+    }
+
+    /// Returns the part of the screen that maximized windows fill.
+    pub fn work_area(&self) -> Rectangle<i32, Logical> {
+        self.insets.within(self.screen())
+    }
+
+    pub fn workspaces(&self) -> &Workspaces {
+        &self.workspaces
+    }
+
+    /// Starts a program inside this desktop.
+    pub fn launch(&mut self, command: &[String]) {
+        let Some((program, arguments)) = command.split_first() else {
+            return;
+        };
+        let started = Command::new(program)
+            .args(arguments)
+            .env("WAYLAND_DISPLAY", &self.socket_name)
+            .env("XDG_SESSION_TYPE", "wayland")
+            .env("XDG_CURRENT_DESKTOP", "RNOME:GNOME")
+            .env_remove("DISPLAY")
+            .stdin(Stdio::null())
+            .spawn();
+        match started {
+            Ok(child) => self.children.push(child),
+            Err(error) => warn!(%error, program, "Could not start a program"),
+        }
+    }
+
+    fn collect_children(&mut self) {
+        self.children.retain_mut(|child| match child.try_wait() {
+            Ok(status) => status.is_none(),
+            Err(error) => {
+                warn!(%error, "Could not check on a program");
+                false
+            }
+        });
+    }
+
+    /// Ends the desktop.
+    pub fn quit(&self) {
+        self.signal.stop();
+    }
+
+    /// Tells the pointer what is under it after windows changed.
+    pub(crate) fn refresh_pointer(&mut self) {
+        let position = self.pointer.current_location();
+        self.pointer_moved(position, InputTime::now());
+    }
+
+    pub(crate) fn send_motion(
+        &mut self,
+        position: Point<f64, Logical>,
+        focus: Option<(WlSurface, Point<f64, Logical>)>,
+        time: InputTime,
+    ) {
+        let pointer = self.pointer.clone();
+        let event = MotionEvent {
+            location: position,
+            serial: SERIAL_COUNTER.next_serial(),
+            time,
+        };
+        pointer.motion(self, focus, &event);
+        pointer.frame(self);
+    }
+}
+
+/// Accepts programs and returns the name they connect to.
+fn listen(display: Display<Compositor>, handle: &LoopHandle<'static, Compositor>) -> Result<String, StartError> {
+    let socket = ListeningSocketSource::new_auto().map_err(|error| StartError::new("open a Wayland socket", error))?;
+    let name = socket.socket_name().to_string_lossy().into_owned();
+    handle
+        .insert_source(socket, |stream, (), state| {
+            if let Err(error) = state.display.insert_client(stream, Arc::new(ClientState::default())) {
+                warn!(%error, "A program could not connect");
+            }
+        })
+        .map_err(|error| StartError::new("listen for programs", error))?;
+    handle
+        .insert_source(
+            Generic::new(display, Interest::READ, Mode::Level),
+            |_, display, state| {
+                dispatch(display, state)?;
+                Ok(PostAction::Continue)
+            },
+        )
+        .map_err(|error| StartError::new("read messages from programs", error))?;
+    Ok(name)
+}
+
+#[expect(unsafe_code, reason = "the event loop only gives access to its source this way")]
+fn dispatch(
+    display: &mut smithay::reexports::calloop::generic::NoIoDrop<Display<Compositor>>,
+    state: &mut Compositor,
+) -> std::io::Result<()> {
+    // SAFETY: the display is not dropped here.
+    let display = unsafe { display.get_mut() };
+    display.dispatch_clients(state)?;
+    Ok(())
+}

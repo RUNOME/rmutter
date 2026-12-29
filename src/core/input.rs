@@ -1,0 +1,455 @@
+//! Keyboard and pointer input.
+
+use std::collections::HashSet;
+
+use smithay::{
+    backend::input::{
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent, InputTime, KeyState,
+        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+    },
+    input::{
+        keyboard::{FilterResult, Keycode, Keysym, KeysymHandle, ModifiersState},
+        pointer::{AxisFrame, ButtonEvent},
+    },
+    reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as ToplevelFlag,
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
+};
+
+use super::{
+    drag::{Drag, DragKind, Edges, resized},
+    keybindings::{ShellAction, Shortcut, shortcut},
+    placement::{placed_area, snap_target},
+    shell::KeyPress,
+    state::Compositor,
+    window::{Placement, ResizeAnchor, WindowId},
+};
+
+/// Codes of mouse buttons in Linux input events.
+const BUTTON_LEFT: u32 = 0x110;
+const BUTTON_RIGHT: u32 = 0x111;
+const BUTTON_MIDDLE: u32 = 0x112;
+/// One wheel notch in high resolution scroll units.
+const WHEEL_NOTCH: f64 = 120.0;
+const PIXELS_PER_NOTCH: f64 = 15.0;
+/// Distance the pointer moves before a maximized window comes loose.
+const UNSNAP_DISTANCE_PX: f64 = 12.0;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MouseButton {
+    Left,
+    Right,
+    Middle,
+    Other,
+}
+
+impl MouseButton {
+    fn from_code(code: u32) -> Self {
+        match code {
+            BUTTON_LEFT => MouseButton::Left,
+            BUTTON_RIGHT => MouseButton::Right,
+            BUTTON_MIDDLE => MouseButton::Middle,
+            _ => MouseButton::Other,
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct InputState {
+    pub needs_redraw: bool,
+    /// Keys the desktop used, so programs do not see them released.
+    used_keys: HashSet<Keycode>,
+    /// Buttons the shell used, so programs do not see them released.
+    used_buttons: HashSet<u32>,
+    /// Set while the Super key is down and nothing else was pressed.
+    is_super_alone: bool,
+    is_super_down: bool,
+    /// Where a window lands if it is dropped now.
+    pub snap: Option<Placement>,
+}
+
+/// What to do with a key the desktop uses.
+enum KeyUse {
+    Shortcut(Shortcut),
+    Shell(KeyPress),
+    Ignore,
+}
+
+fn is_super(key: Keysym) -> bool {
+    matches!(key, Keysym::Super_L | Keysym::Super_R)
+}
+
+fn to_shell_point(position: Point<f64, Logical>) -> rtk::Point {
+    rtk::Point::new(position.x as f32, position.y as f32)
+}
+
+impl Compositor {
+    pub(crate) fn process_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        match event {
+            InputEvent::Keyboard { event } => self.key_changed(event.key_code(), event.state(), event.time()),
+            InputEvent::PointerMotionAbsolute { event } => {
+                let position = event.position_transformed(self.screen().size);
+                self.pointer_moved(position, event.time());
+            }
+            InputEvent::PointerButton { event } => {
+                self.button_changed(event.button_code(), event.state(), event.time());
+            }
+            InputEvent::PointerAxis { event } => self.scrolled::<B>(&event),
+            _ => {}
+        }
+    }
+
+    fn key_changed(&mut self, code: Keycode, key_state: KeyState, time: InputTime) {
+        let keyboard = self.keyboard.clone();
+        let serial = SERIAL_COUNTER.next_serial();
+        let key_use = keyboard.input(
+            self,
+            code,
+            key_state,
+            serial,
+            time,
+            |state, modifiers, key| match key_state {
+                KeyState::Pressed => state.key_pressed(code, modifiers, &key),
+                KeyState::Released => state.key_released(code, &key),
+            },
+        );
+        match key_use {
+            Some(KeyUse::Shortcut(shortcut)) => self.run_shortcut(shortcut),
+            Some(KeyUse::Shell(press)) => {
+                self.with_shell(|shell, compositor| shell.key(compositor, press));
+                self.queue_redraw();
+            }
+            Some(KeyUse::Ignore) | None => {}
+        }
+    }
+
+    fn key_pressed(
+        &mut self,
+        code: Keycode,
+        modifiers: &ModifiersState,
+        key: &KeysymHandle<'_>,
+    ) -> FilterResult<KeyUse> {
+        let typed = key.modified_sym();
+        self.input.is_super_alone = is_super(typed);
+        self.input.is_super_down |= is_super(typed);
+        let latin = key.raw_latin_sym_or_raw_current_sym().unwrap_or(typed);
+        let key_use = if let Some(shortcut) = shortcut(modifiers, latin) {
+            KeyUse::Shortcut(shortcut)
+        } else if self.shell_has_keyboard() && !typed.is_modifier_key() {
+            let is_text = !modifiers.ctrl && !modifiers.alt && !modifiers.logo;
+            let character = typed.key_char().filter(|character| is_text && !character.is_control());
+            KeyUse::Shell(KeyPress { key: typed, character })
+        } else {
+            return FilterResult::Forward;
+        };
+        self.input.used_keys.insert(code);
+        FilterResult::Intercept(key_use)
+    }
+
+    fn key_released(&mut self, code: Keycode, key: &KeysymHandle<'_>) -> FilterResult<KeyUse> {
+        let released = key.modified_sym();
+        if is_super(released) {
+            self.input.is_super_down = false;
+            if std::mem::take(&mut self.input.is_super_alone) {
+                self.queue_shell_action(ShellAction::ToggleOverview);
+            }
+        }
+        if is_super(released)
+            || matches!(
+                released,
+                Keysym::Alt_L | Keysym::Alt_R | Keysym::Meta_L | Keysym::Meta_R
+            )
+        {
+            self.queue_shell_action(ShellAction::FinishSwitch);
+        }
+        if self.input.used_keys.remove(&code) {
+            FilterResult::Intercept(KeyUse::Ignore)
+        } else {
+            FilterResult::Forward
+        }
+    }
+
+    /// Runs a shell action after the current event, when the keyboard is free again.
+    fn queue_shell_action(&self, action: ShellAction) {
+        self.handle
+            .insert_idle(move |state| state.run_shortcut(Shortcut::Shell(action)));
+    }
+
+    fn run_shortcut(&mut self, shortcut: Shortcut) {
+        match (shortcut, self.focused) {
+            (Shortcut::Shell(action), _) => {
+                self.with_shell(|shell, compositor| shell.action(compositor, action));
+                self.refresh_pointer();
+            }
+            (Shortcut::SwitchWorkspace(step), _) => self.step_workspace(step),
+            (Shortcut::MoveToWorkspace(step), _) => self.step_window_workspace(step),
+            (Shortcut::Close, Some(id)) => self.close_window(id),
+            (Shortcut::Minimize, Some(id)) => self.minimize_window(id),
+            (Shortcut::Place(placement), Some(id)) => self.place_window(id, placement),
+            (Shortcut::Restore, Some(id)) => self.place_window(id, Placement::Floating),
+            (_, None) => {}
+        }
+        self.queue_redraw();
+    }
+
+    pub(crate) fn pointer_moved(&mut self, position: Point<f64, Logical>, time: InputTime) {
+        self.queue_redraw();
+        if self.drag.is_some() {
+            self.drag_to(position);
+            self.send_motion(position, None, time);
+            return;
+        }
+        let is_on_shell = !self.pointer.is_grabbed()
+            && self
+                .with_shell(|shell, compositor| shell.pointer_moved(compositor, to_shell_point(position)))
+                .unwrap_or(false);
+        let focus = if is_on_shell {
+            self.cursor = smithay::input::pointer::CursorImageStatus::default_named();
+            None
+        } else {
+            self.surface_at(position).map(|(_, surface, origin)| (surface, origin))
+        };
+        if focus.is_none() {
+            self.cursor = smithay::input::pointer::CursorImageStatus::default_named();
+        }
+        self.send_motion(position, focus, time);
+    }
+
+    fn button_changed(&mut self, code: u32, state: ButtonState, time: InputTime) {
+        self.input.is_super_alone = false;
+        self.queue_redraw();
+        let is_pressed = state == ButtonState::Pressed;
+        let position = self.pointer.current_location();
+        if !is_pressed && self.drag.is_some() {
+            self.finish_drag();
+        } else if self.button_for_shell(code, is_pressed, position) {
+            // Popups of programs close when the user clicks something else.
+            if is_pressed && self.pointer.is_grabbed() {
+                self.pointer
+                    .clone()
+                    .unset_grab(self, SERIAL_COUNTER.next_serial(), time);
+            }
+            return;
+        } else if is_pressed && !self.pointer.is_grabbed() {
+            self.window_pressed(code, position);
+        }
+        let event = ButtonEvent {
+            button: code,
+            state,
+            serial: SERIAL_COUNTER.next_serial(),
+            time,
+        };
+        let pointer = self.pointer.clone();
+        pointer.button(self, &event);
+        pointer.frame(self);
+        if !is_pressed {
+            self.refresh_pointer();
+        }
+    }
+
+    /// Offers a button to the shell, which keeps a button from press to release.
+    fn button_for_shell(&mut self, code: u32, is_pressed: bool, position: Point<f64, Logical>) -> bool {
+        if !is_pressed && !self.input.used_buttons.remove(&code) {
+            return false;
+        }
+        let button = MouseButton::from_code(code);
+        let is_used = self
+            .with_shell(|shell, compositor| shell.button(compositor, to_shell_point(position), button, is_pressed))
+            .unwrap_or(false);
+        if is_pressed && is_used {
+            self.input.used_buttons.insert(code);
+        }
+        is_used || !is_pressed
+    }
+
+    fn window_pressed(&mut self, code: u32, position: Point<f64, Logical>) {
+        let Some((id, ..)) = self.surface_at(position) else {
+            return;
+        };
+        self.activate_window(id);
+        if !self.input.is_super_down {
+            return;
+        }
+        match MouseButton::from_code(code) {
+            MouseButton::Left => self.start_drag(id, DragKind::Move),
+            MouseButton::Right => {
+                let edges = self.nearest_edges(id, position);
+                self.start_drag(id, DragKind::Resize(edges));
+            }
+            MouseButton::Middle | MouseButton::Other => {}
+        }
+    }
+
+    /// Picks the corner of a window that is closest to a position.
+    fn nearest_edges(&self, id: WindowId, position: Point<f64, Logical>) -> Edges {
+        let frame = self
+            .window(id)
+            .map(|managed| managed.frame().to_f64())
+            .unwrap_or_default();
+        let is_left = position.x < frame.loc.x + frame.size.w / 2.0;
+        let is_top = position.y < frame.loc.y + frame.size.h / 2.0;
+        Edges {
+            left: is_left,
+            right: !is_left,
+            top: is_top,
+            bottom: !is_top,
+        }
+    }
+
+    pub(crate) fn start_drag(&mut self, id: WindowId, kind: DragKind) {
+        let Some(managed) = self.window_mut(id) else {
+            return;
+        };
+        let frame_start = managed.frame();
+        if let DragKind::Resize(edges) = kind {
+            if managed.placement != Placement::Floating {
+                return;
+            }
+            managed.anchor = Some(ResizeAnchor {
+                edges,
+                start: frame_start,
+            });
+        } else if managed.placement == Placement::Fullscreen {
+            return;
+        }
+        let pointer = self.pointer.clone();
+        let position = pointer.current_location();
+        // A program can ask for a drag after the pointer has already moved away from where the button went down.
+        let pointer_start = pointer.grab_start_data().map_or(position, |grab| grab.location);
+        pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), InputTime::now());
+        self.drag = Some(Drag {
+            window: id,
+            kind,
+            pointer_start,
+            frame_start,
+        });
+        if pointer_start != position {
+            self.drag_to(position);
+        }
+        self.send_motion(position, None, InputTime::now());
+    }
+
+    fn drag_to(&mut self, position: Point<f64, Logical>) {
+        let Some(drag) = self.drag else {
+            return;
+        };
+        let moved = position - drag.pointer_start;
+        match drag.kind {
+            DragKind::Move => self.move_dragged(drag, position, moved),
+            DragKind::Resize(edges) => self.resize_dragged(drag, edges, moved),
+        }
+    }
+
+    fn move_dragged(&mut self, drag: Drag, position: Point<f64, Logical>, moved: Point<f64, Logical>) {
+        let work_area = self.work_area();
+        let Some(managed) = self.window(drag.window) else {
+            return;
+        };
+        if managed.placement != Placement::Floating {
+            if moved.x.hypot(moved.y) >= UNSNAP_DISTANCE_PX {
+                self.loosen_dragged(drag, position);
+            }
+            return;
+        }
+        let mut location = drag.frame_start.loc + moved.to_i32_round();
+        location.y = location.y.max(work_area.loc.y);
+        if let Some(managed) = self.window_mut(drag.window) {
+            managed.location = location;
+            managed.anchor = None;
+        }
+        self.input.snap = snap_target(position, work_area);
+    }
+
+    /// Gives a window its own size back and keeps it under the pointer.
+    fn loosen_dragged(&mut self, drag: Drag, position: Point<f64, Logical>) {
+        let Some(restore) = self.window(drag.window).and_then(|managed| managed.restore) else {
+            return;
+        };
+        let share = (position.x - f64::from(drag.frame_start.loc.x)) / f64::from(drag.frame_start.size.w.max(1));
+        let left = position.x - f64::from(restore.size.w) * share;
+        let location = Point::from((left.round() as i32, drag.frame_start.loc.y));
+        self.place_window_during_drag(drag, Rectangle::new(location, restore.size), position);
+    }
+
+    fn place_window_during_drag(&mut self, drag: Drag, frame: Rectangle<i32, Logical>, position: Point<f64, Logical>) {
+        if let Some(managed) = self.window_mut(drag.window) {
+            managed.restore = Some(frame);
+        }
+        self.drag = None;
+        self.place_window(drag.window, Placement::Floating);
+        self.drag = Some(Drag {
+            pointer_start: position,
+            frame_start: frame,
+            ..drag
+        });
+    }
+
+    fn resize_dragged(&mut self, drag: Drag, edges: Edges, moved: Point<f64, Logical>) {
+        let Some(managed) = self.window(drag.window) else {
+            return;
+        };
+        let size = resized(drag.frame_start.size, edges, moved, managed.size_limits());
+        if let Some(toplevel) = managed.window.toplevel() {
+            toplevel.with_pending_state(|state| {
+                state.states.set(ToplevelFlag::Resizing);
+                state.size = Some(size);
+            });
+            toplevel.send_pending_configure();
+        }
+    }
+
+    fn finish_drag(&mut self) {
+        let Some(drag) = self.drag.take() else {
+            return;
+        };
+        let snap = self.input.snap.take();
+        if let (DragKind::Move, Some(placement)) = (drag.kind, snap) {
+            // The window later goes back to where the drag began, not to the edge of the screen.
+            if let Some(managed) = self.window_mut(drag.window) {
+                managed.location = drag.frame_start.loc;
+            }
+            self.place_window(drag.window, placement);
+        }
+        if let Some(toplevel) = self.window(drag.window).and_then(|managed| managed.window.toplevel()) {
+            toplevel.with_pending_state(|state| state.states.unset(ToplevelFlag::Resizing));
+            toplevel.send_pending_configure();
+        }
+    }
+
+    /// Returns the area a dragged window would fill if it were dropped now.
+    pub fn snap_preview(&self) -> Option<Rectangle<i32, Logical>> {
+        self.drag?;
+        placed_area(self.input.snap?, self.work_area(), self.screen())
+    }
+
+    fn scrolled<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {
+        self.queue_redraw();
+        let notches = |axis: Axis| {
+            event
+                .amount_v120(axis)
+                .map(|amount| amount / WHEEL_NOTCH)
+                .or_else(|| event.amount(axis).map(|amount| amount / PIXELS_PER_NOTCH))
+                .unwrap_or(0.0)
+        };
+        let position = to_shell_point(self.pointer.current_location());
+        let is_used =
+            self.with_shell(|shell, compositor| shell.scrolled(compositor, position, notches(Axis::Vertical)));
+        if is_used == Some(true) {
+            return;
+        }
+        let mut frame = AxisFrame::new(event.time()).source(event.source());
+        for axis in [Axis::Horizontal, Axis::Vertical] {
+            let amount = event.amount(axis).unwrap_or_else(|| notches(axis) * PIXELS_PER_NOTCH);
+            if amount != 0.0 {
+                frame = frame.value(axis, amount);
+                if let Some(steps) = event.amount_v120(axis) {
+                    frame = frame.v120(axis, steps as i32);
+                }
+            } else if event.source() == AxisSource::Finger {
+                frame = frame.stop(axis);
+            }
+        }
+        let pointer = self.pointer.clone();
+        pointer.axis(self, frame);
+        pointer.frame(self);
+    }
+}
