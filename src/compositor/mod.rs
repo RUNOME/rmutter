@@ -1,6 +1,7 @@
 //! Turns what the shell wants to show into something the graphics card can draw.
 
 pub(crate) mod cursor;
+mod inset;
 
 use rtk::{Canvas, Rect};
 use smithay::{
@@ -24,7 +25,12 @@ use smithay::{
 };
 use tracing::warn;
 
-use crate::core::{state::Compositor, window::WindowId};
+use self::inset::InsetElement;
+use crate::core::{
+    frame::TitleBar,
+    state::Compositor,
+    window::{Placement, WindowId},
+};
 
 /// A picture the shell drew, kept on the graphics card between frames.
 #[derive(Clone, Debug)]
@@ -86,7 +92,7 @@ impl Actor {
 render_elements! {
     pub(crate) SceneElement<=GlesRenderer>;
     Surface = WaylandSurfaceRenderElement<GlesRenderer>,
-    Scaled = RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>,
+    Scaled = InsetElement<RescaleRenderElement<WaylandSurfaceRenderElement<GlesRenderer>>>,
     Texture = MemoryRenderBufferRenderElement<GlesRenderer>,
 }
 
@@ -107,6 +113,9 @@ impl Compositor {
         self.add_pointer_pictures(renderer, scale, &mut elements);
         let screen = self.screen().size;
         let screen = rtk::Size::new(screen.w as f32, screen.h as f32);
+        if !self.shell_has_keyboard() {
+            self.add_x11_popups(renderer, scale, &mut elements);
+        }
         let actors = self
             .with_shell(|shell, compositor| shell.paint(compositor, screen, scale as f32))
             .unwrap_or_default();
@@ -116,11 +125,57 @@ impl Compositor {
                     elements.extend(texture_element(renderer, texture, *rect, *opacity, scale));
                 }
                 Actor::Window { id, rect, opacity } => {
+                    self.add_title_bar(renderer, *id, *rect, *opacity, scale, &mut elements);
                     self.add_window_picture(renderer, *id, *rect, *opacity, scale, &mut elements);
                 }
             }
         }
         elements
+    }
+
+    /// Adds the menus and tooltips of X11 programs.
+    fn add_x11_popups(&self, renderer: &mut GlesRenderer, scale: f64, elements: &mut Vec<SceneElement>) {
+        for popup in self.x11.popups.iter().rev() {
+            if let Some(surface) = popup.wl_surface() {
+                let corner = popup.last_configure().loc.to_f64().to_physical(scale).to_i32_round();
+                let parts =
+                    render_elements_from_surface_tree(renderer, &surface, corner, scale, 1.0, Kind::Unspecified);
+                elements.extend(scaled_parts(parts, corner, 1.0, scale));
+            }
+        }
+    }
+
+    fn add_title_bar(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        id: WindowId,
+        rect: Rect,
+        opacity: f32,
+        scale: f64,
+        elements: &mut Vec<SceneElement>,
+    ) {
+        let Some(managed) = self.window(id).filter(|managed| managed.title_bar_height() > 0) else {
+            return;
+        };
+        let width = managed.frame().size.w as f32;
+        let height = managed.title_bar_height() as f32 * rect.width / width.max(1.0);
+        let title_bar = TitleBar {
+            window: id,
+            title: managed.title(),
+            width,
+            is_active: self.focused_window() == Some(id),
+            fills_area: managed.placement() != Placement::Floating,
+            can_resize: managed.can_resize(),
+            hovered: self
+                .input
+                .hovered_frame
+                .and_then(|(window, part)| (window == id).then_some(part)),
+        };
+        let texture = self.with_shell(|shell, _| shell.title_bar(title_bar, scale as f32));
+        if let Some(texture) = texture {
+            let place = Rect::new(rect.x, rect.y, rect.width, height);
+            elements.extend(texture_element(renderer, &texture, place, opacity, scale));
+        }
     }
 
     fn add_window_picture(
@@ -136,22 +191,24 @@ impl Compositor {
             return;
         };
         let geometry = managed.window.geometry();
-        let corner = physical(rect.x, rect.y, scale);
+        let frame = managed.frame();
+        let shrink = rect.width / frame.size.w.max(1) as f32;
+        let title_bar_height = managed.title_bar_height() as f32 * shrink;
+        let corner = physical(rect.x, rect.y + title_bar_height, scale);
         let margin: Point<i32, Physical> = geometry.loc.to_f64().to_physical(scale).to_i32_round();
         let factor = f64::from(rect.width) / f64::from(geometry.size.w.max(1));
         let output_scale = Scale::from(scale);
         if (factor - 1.0).abs() < SCALE_TOLERANCE {
-            let parts: Vec<SceneElement> =
-                managed
-                    .window
-                    .render_elements(renderer, corner - margin, output_scale, opacity);
-            elements.extend(parts);
+            let parts = managed
+                .window
+                .render_elements(renderer, corner - margin, output_scale, opacity);
+            elements.extend(scaled_parts(parts, corner, 1.0, scale));
             return;
         }
         let Some(surface) = managed.surface() else {
             return;
         };
-        let parts: Vec<WaylandSurfaceRenderElement<GlesRenderer>> = render_elements_from_surface_tree(
+        let parts = render_elements_from_surface_tree(
             renderer,
             &surface,
             corner - margin,
@@ -159,10 +216,7 @@ impl Compositor {
             opacity,
             Kind::Unspecified,
         );
-        let scaled = parts
-            .into_iter()
-            .map(|part| RescaleRenderElement::from_element(part, corner, factor).into());
-        elements.extend(scaled);
+        elements.extend(scaled_parts(parts, corner, factor, scale));
     }
 
     fn add_pointer_pictures(&mut self, renderer: &mut GlesRenderer, scale: f64, elements: &mut Vec<SceneElement>) {
@@ -201,6 +255,24 @@ impl Compositor {
             add(icon, Point::default(), Kind::Unspecified);
         }
     }
+}
+
+/// Scales the parts of a window around its corner.
+fn scaled_parts(
+    parts: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
+    corner: Point<i32, Physical>,
+    factor: f64,
+    output_scale: f64,
+) -> impl Iterator<Item = SceneElement> {
+    let fits_pixels = factor == 1.0 && output_scale == 1.0;
+    parts.into_iter().map(move |part| {
+        if fits_pixels {
+            SceneElement::from(part)
+        } else {
+            let scaled = RescaleRenderElement::from_element(part, corner, factor);
+            InsetElement::new(scaled, output_scale).into()
+        }
+    })
 }
 
 fn texture_element(

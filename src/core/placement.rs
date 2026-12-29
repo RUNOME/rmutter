@@ -72,6 +72,18 @@ pub fn opens_maximized(size: Size<i32, Logical>, work_area: Area) -> bool {
     area(size) >= area(work_area.size) * AUTO_MAXIMIZE_SHARE
 }
 
+/// Returns where a dialog goes so that it is in the middle of its parent and on the screen.
+pub fn centered_over(parent: Area, size: Size<i32, Logical>, work_area: Area) -> Point<i32, Logical> {
+    let centered = |start: i32, room: i32, length: i32| start + (room - length) / 2;
+    let limited = |value: i32, start: i32, room: i32, length: i32| value.min(start + room - length).max(start);
+    let x = centered(parent.loc.x, parent.size.w, size.w);
+    let y = centered(parent.loc.y, parent.size.h, size.h);
+    Point::from((
+        limited(x, work_area.loc.x, work_area.size.w, size.w),
+        limited(y, work_area.loc.y, work_area.size.h, size.h),
+    ))
+}
+
 /// Returns the frame a window goes back to when it was too large to open at its own size.
 pub fn comfortable_frame(size: Size<i32, Logical>, work_area: Area) -> Area {
     let limited = |length: i32, room: i32| length.min((f64::from(room) * RESTORED_SHARE).round() as i32);
@@ -137,6 +149,15 @@ mod tests {
     fn only_large_windows_open_maximized() {
         assert!(opens_maximized((980, 700).into(), work_area()));
         assert!(!opens_maximized((600, 400).into(), work_area()));
+    }
+
+    #[test]
+    fn dialogs_open_over_their_parent_but_stay_on_the_screen() {
+        let size = Size::from((200, 100));
+        let in_the_middle = Rectangle::new((300, 300).into(), (400, 300).into());
+        assert_eq!(centered_over(in_the_middle, size, work_area()), (400, 400).into());
+        let off_the_left = Rectangle::new((-500, 300).into(), (400, 300).into());
+        assert_eq!(centered_over(off_the_left, size, work_area()).x, 0);
     }
 
     #[test]

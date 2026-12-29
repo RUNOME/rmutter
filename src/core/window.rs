@@ -11,7 +11,10 @@ use smithay::{
     },
 };
 
-use super::drag::Edges;
+use tracing::warn;
+
+use super::{drag::Edges, frame::TITLE_BAR_HEIGHT};
+use crate::x11::KeyboardFocus;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct WindowId(pub(crate) u64);
@@ -51,6 +54,8 @@ pub struct ManagedWindow {
     pub(crate) before_fullscreen: Placement,
     pub(crate) anchor: Option<ResizeAnchor>,
     pub(crate) is_minimized: bool,
+    /// The offset and total size of the shadows an X11 program draws around a floating window.
+    x11_shadows: Rectangle<i32, Logical>,
     /// Set once the program has drawn the window.
     pub(crate) is_mapped: bool,
 }
@@ -67,6 +72,7 @@ impl ManagedWindow {
             before_fullscreen: Placement::Floating,
             anchor: None,
             is_minimized: false,
+            x11_shadows: Rectangle::default(),
             is_mapped: false,
         }
     }
@@ -89,15 +95,107 @@ impl ManagedWindow {
 
     /// Returns the visible frame on the desktop, without shadows.
     pub fn frame(&self) -> Rectangle<i32, Logical> {
-        Rectangle::new(self.location, self.window.geometry().size)
+        let mut size = self.window.geometry().size;
+        size.h += self.title_bar_height();
+        Rectangle::new(self.location, size)
+    }
+
+    /// Returns the height of the title bar this desktop draws, which is zero for most windows.
+    pub fn title_bar_height(&self) -> i32 {
+        let is_drawn = self
+            .window
+            .x11_surface()
+            .is_some_and(|surface| !surface.is_decorated() && self.placement != Placement::Fullscreen);
+        if is_drawn { TITLE_BAR_HEIGHT } else { 0 }
+    }
+
+    /// Returns where the surface of the program starts, which includes its shadows.
+    pub(crate) fn surface_origin(&self) -> Point<i32, Logical> {
+        self.location + Point::from((0, self.title_bar_height())) - self.window.geometry().loc
+    }
+
+    /// Returns whether the program lets its window change its size.
+    pub fn can_resize(&self) -> bool {
+        let (min, max) = self.size_limits();
+        max.w == 0 || max != min
+    }
+
+    /// Returns the area an X11 window takes, with its shadows, to fill a frame of a given size.
+    pub(crate) fn x11_area(&self, frame_size: Size<i32, Logical>) -> Option<Rectangle<i32, Logical>> {
+        self.window.x11_surface()?;
+        let shadows = self.wanted_x11_shadows();
+        let size = Size::from((
+            (frame_size.w + shadows.size.w).max(1),
+            (frame_size.h - self.title_bar_height() + shadows.size.h).max(1),
+        ));
+        let location = self.location + Point::from((0, self.title_bar_height())) - shadows.loc;
+        Some(Rectangle::new(location, size))
+    }
+
+    /// Returns the shadows an X11 program draws in its current placement, as an offset and a total size.
+    fn wanted_x11_shadows(&self) -> Rectangle<i32, Logical> {
+        match self.placement {
+            // Programs drop their shadows when they fill the screen, but only after they learn of it.
+            Placement::Maximized | Placement::Fullscreen => Rectangle::default(),
+            Placement::Floating | Placement::Tiled(_) => self.x11_shadows,
+        }
+    }
+
+    /// Remembers the shadows of a floating window, because it has none while it fills the screen.
+    pub(crate) fn remember_x11_shadows(&mut self) {
+        if self.placement == Placement::Floating
+            && let Some(surface) = self.window.x11_surface()
+        {
+            let geometry = surface.geometry();
+            self.x11_shadows = Rectangle::new(geometry.loc, surface.bbox().size - geometry.size);
+        }
+    }
+
+    /// Tells an X11 program where its window is, because it places its menus itself.
+    pub(crate) fn tell_x11_place(&self) {
+        let Some(surface) = self.window.x11_surface() else {
+            return;
+        };
+        // The size stays the one last asked for, which the program may not have drawn yet.
+        let area = Rectangle::new(self.surface_origin(), surface.last_configure().size);
+        if let Err(error) = surface.configure(area) {
+            warn!(%error, "Could not tell an X11 program where its window is");
+        }
+    }
+
+    /// Returns whether an X11 program believes its window is somewhere else.
+    fn is_x11_place_outdated(&self) -> bool {
+        self.window.x11_surface().is_some_and(|surface| {
+            surface.pending_configure().is_none() && surface.last_configure().loc != self.surface_origin()
+        })
+    }
+
+    /// Corrects the place of an X11 window whose title bar or shadows changed.
+    pub(crate) fn refresh_x11_place(&self) {
+        if self.anchor.is_none() && self.is_x11_place_outdated() {
+            self.tell_x11_place();
+        }
+    }
+
+    pub(crate) fn keyboard_focus(&self) -> Option<KeyboardFocus> {
+        if let Some(surface) = self.window.x11_surface() {
+            return Some(KeyboardFocus::X11(Box::new(surface.clone())));
+        }
+        self.surface().map(KeyboardFocus::Surface)
     }
 
     pub fn title(&self) -> String {
+        if let Some(surface) = self.window.x11_surface() {
+            return surface.title();
+        }
         self.name(|attributes| attributes.title.clone())
     }
 
     /// Returns the name of the desktop entry the window belongs to.
     pub fn app_id(&self) -> String {
+        if let Some(surface) = self.window.x11_surface() {
+            return surface.class();
+        }
         self.name(|attributes| attributes.app_id.clone())
     }
 
@@ -121,6 +219,11 @@ impl ManagedWindow {
 
     /// Returns the smallest and largest size the program allows, where zero means no limit.
     pub(crate) fn size_limits(&self) -> (Size<i32, Logical>, Size<i32, Logical>) {
+        if let Some(surface) = self.window.x11_surface() {
+            let with_title_bar = |size: Size<i32, Logical>| Size::from((size.w, size.h + self.title_bar_height()));
+            let limit = |size: Option<Size<i32, Logical>>| size.map(with_title_bar).unwrap_or_default();
+            return (limit(surface.min_size()), limit(surface.max_size()));
+        }
         let Some(surface) = self.surface() else {
             return Default::default();
         };

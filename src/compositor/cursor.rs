@@ -13,7 +13,7 @@ use xcursor::{
     parser::{Image, parse_xcursor},
 };
 
-const DEFAULT_SIZE_PX: u32 = 24;
+pub(crate) const DEFAULT_SIZE_PX: u32 = 24;
 const PIXEL_BYTES: usize = 4;
 
 /// A pointer ready to be drawn at one scale.
@@ -48,15 +48,16 @@ impl CursorPictures {
         if let Some(picture) = self.loaded.get(&key) {
             return picture.clone();
         }
-        let size_px = (f64::from(self.size_px) * scale).round() as u32;
         let picture = self
-            .load_image(icon, size_px)
+            .image(icon, scale)
             .map_or_else(|| dot(scale), |image| from_image(&image, scale));
         self.loaded.insert(key, picture.clone());
         picture
     }
 
-    fn load_image(&self, icon: CursorIcon, size_px: u32) -> Option<Image> {
+    /// Returns the picture of the theme that fits a scale best.
+    pub fn image(&self, icon: CursorIcon, scale: f64) -> Option<Image> {
+        let size_px = (f64::from(self.size_px) * scale).round() as u32;
         let mut names = std::iter::once(icon.name())
             .chain(icon.alt_names().iter().copied())
             .chain(["default", "left_ptr"]);

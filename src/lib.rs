@@ -4,6 +4,7 @@ pub mod backends;
 pub mod compositor;
 pub mod core;
 mod wayland;
+mod x11;
 
 pub use smithay::{
     input::keyboard::Keysym,
@@ -14,11 +15,12 @@ pub use crate::{
     backends::Display,
     compositor::{Actor, Texture},
     core::{
+        frame::{FramePart, TITLE_BAR_HEIGHT, TitleBar, title_buttons},
         input::MouseButton,
         keybindings::ShellAction,
         placement::Insets,
         shell::{KeyPress, Shell},
-        state::{Compositor, StartError},
+        state::{Compositor, StartError, Waker},
         window::{ManagedWindow, Placement, Side, WindowId},
         workspaces::{Step, Workspaces},
     },

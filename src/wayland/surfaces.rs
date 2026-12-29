@@ -26,13 +26,18 @@ use smithay::{
         fractional_scale::{FractionalScaleHandler, with_fractional_scale},
         output::OutputHandler,
         pointer_constraints::PointerConstraintsHandler,
+        seat::WaylandFocus,
         selection::{data_device::set_data_device_focus, primary_selection::set_primary_focus},
         shm::{ShmHandler, ShmState},
     },
+    xwayland::XWaylandClientData,
 };
 use tracing::warn;
 
-use crate::core::state::{ClientState, Compositor};
+use crate::{
+    core::state::{ClientState, Compositor},
+    x11::KeyboardFocus,
+};
 
 impl BufferHandler for Compositor {
     fn buffer_destroyed(&mut self, _buffer: &WlBuffer) {}
@@ -44,6 +49,9 @@ impl CompositorHandler for Compositor {
     }
 
     fn client_compositor_state<'a>(&self, client: &'a Client) -> &'a CompositorClientState {
+        if let Some(xwayland) = client.get_data::<XWaylandClientData>() {
+            return &xwayland.compositor_state;
+        }
         &client
             .get_data::<ClientState>()
             .expect("every client is created with its state")
@@ -110,7 +118,8 @@ impl Compositor {
     }
 
     /// Handles a commit of a window, including its first and last picture.
-    fn root_committed(&mut self, root: &WlSurface) {
+    /// Reacts to a new picture of a window, or to the first one of a window that just got its surface.
+    pub(crate) fn root_committed(&mut self, root: &WlSurface) {
         let Some(id) = self.window_of(root) else {
             return;
         };
@@ -180,7 +189,7 @@ impl FractionalScaleHandler for Compositor {
 }
 
 impl SeatHandler for Compositor {
-    type KeyboardFocus = WlSurface;
+    type KeyboardFocus = KeyboardFocus;
     type PointerFocus = WlSurface;
     type TouchFocus = WlSurface;
 
@@ -188,8 +197,9 @@ impl SeatHandler for Compositor {
         &mut self.protocols.seat
     }
 
-    fn focus_changed(&mut self, seat: &Seat<Self>, focus: Option<&WlSurface>) {
-        let client = focus.and_then(|surface| self.display.get_client(surface.id()).ok());
+    fn focus_changed(&mut self, seat: &Seat<Self>, focus: Option<&KeyboardFocus>) {
+        let surface = focus.and_then(WaylandFocus::wl_surface);
+        let client = surface.and_then(|surface| self.display.get_client(surface.id()).ok());
         set_data_device_focus(&self.display, seat, client.clone());
         set_primary_focus(&self.display, seat, client);
     }

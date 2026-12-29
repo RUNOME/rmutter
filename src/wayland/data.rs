@@ -1,5 +1,7 @@
 //! Clipboard, drag and drop, and requests to come to the front.
 
+use std::os::fd::OwnedFd;
+
 use smithay::{
     input::{
         Seat,
@@ -10,7 +12,7 @@ use smithay::{
     utils::{Logical, Point, Serial},
     wayland::{
         selection::{
-            SelectionHandler,
+            SelectionHandler, SelectionSource, SelectionTarget,
             data_device::{DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler},
             primary_selection::{PrimarySelectionHandler, PrimarySelectionState},
         },
@@ -24,7 +26,17 @@ use crate::core::state::Compositor;
 const ACTIVATION_TOKEN_SECONDS: u64 = 10;
 
 impl SelectionHandler for Compositor {
+    /// Only X11 programs set a selection that needs help from here, so there is nothing to tell apart.
     type SelectionUserData = ();
+
+    fn new_selection(&mut self, target: SelectionTarget, source: Option<SelectionSource>, _seat: Seat<Self>) {
+        self.x11
+            .offer_selection(target, source.map(|source| source.mime_types()));
+    }
+
+    fn send_selection(&mut self, target: SelectionTarget, mime_type: String, fd: OwnedFd, _seat: Seat<Self>, (): &()) {
+        self.x11.send_selection(target, mime_type, fd);
+    }
 }
 
 impl DataDeviceHandler for Compositor {

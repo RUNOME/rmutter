@@ -1,6 +1,9 @@
 //! Keyboard and pointer input.
 
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    time::{Duration, Instant},
+};
 
 use smithay::{
     backend::input::{
@@ -9,19 +12,22 @@ use smithay::{
     },
     input::{
         keyboard::{FilterResult, Keycode, Keysym, KeysymHandle, ModifiersState},
-        pointer::{AxisFrame, ButtonEvent},
+        pointer::{AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus},
     },
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as ToplevelFlag,
-    utils::{Logical, Point, Rectangle, SERIAL_COUNTER},
+    utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size},
 };
+use tracing::warn;
 
 use super::{
-    drag::{Drag, DragKind, Edges, resized},
+    drag::{Drag, DragKind, Edges, anchored_location, resized},
+    frame::FramePart,
     keybindings::{ShellAction, Shortcut, shortcut},
     placement::{placed_area, snap_target},
     shell::KeyPress,
     state::Compositor,
     window::{Placement, ResizeAnchor, WindowId},
+    windows::Hit,
 };
 
 /// Codes of mouse buttons in Linux input events.
@@ -31,6 +37,8 @@ const BUTTON_MIDDLE: u32 = 0x112;
 /// One wheel notch in high resolution scroll units.
 const WHEEL_NOTCH: f64 = 120.0;
 const PIXELS_PER_NOTCH: f64 = 15.0;
+/// Longest time between the two clicks of a double click.
+const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(400);
 /// Distance the pointer moves before a maximized window comes loose.
 const UNSNAP_DISTANCE_PX: f64 = 12.0;
 
@@ -63,6 +71,12 @@ pub(crate) struct InputState {
     /// Set while the Super key is down and nothing else was pressed.
     is_super_alone: bool,
     is_super_down: bool,
+    /// The title bar button or border under the pointer.
+    pub hovered_frame: Option<(WindowId, FramePart)>,
+    /// The title bar button that is held down.
+    pressed_frame: Option<(WindowId, FramePart)>,
+    /// When and where a title bar was last clicked.
+    title_click: Option<(WindowId, Instant)>,
     /// Where a window lands if it is dropped now.
     pub snap: Option<Placement>,
 }
@@ -223,14 +237,21 @@ impl Compositor {
             && self
                 .with_shell(|shell, compositor| shell.pointer_moved(compositor, to_shell_point(position)))
                 .unwrap_or(false);
-        let focus = if is_on_shell {
-            self.cursor = smithay::input::pointer::CursorImageStatus::default_named();
-            None
-        } else {
-            self.surface_at(position).map(|(_, surface, origin)| (surface, origin))
+        let hit = if is_on_shell { None } else { self.hit_at(position) };
+        self.input.hovered_frame = match hit {
+            Some(Hit::Frame(id, part)) if !self.pointer.is_grabbed() => Some((id, part)),
+            _ => None,
+        };
+        let focus = match hit {
+            Some(Hit::Surface(_, surface, origin) | Hit::Popup(surface, origin)) => Some((surface, origin)),
+            Some(Hit::Frame(..)) | None => None,
         };
         if focus.is_none() {
-            self.cursor = smithay::input::pointer::CursorImageStatus::default_named();
+            let icon = self
+                .input
+                .hovered_frame
+                .map_or(CursorIcon::Default, |(_, part)| part.cursor());
+            self.cursor = CursorImageStatus::Named(icon);
         }
         self.send_motion(position, focus, time);
     }
@@ -242,6 +263,9 @@ impl Compositor {
         let position = self.pointer.current_location();
         if !is_pressed && self.drag.is_some() {
             self.finish_drag();
+        } else if !is_pressed && self.input.pressed_frame.is_some() {
+            self.frame_released();
+            return;
         } else if self.button_for_shell(code, is_pressed, position) {
             // Popups of programs close when the user clicks something else.
             if is_pressed && self.pointer.is_grabbed() {
@@ -283,11 +307,16 @@ impl Compositor {
     }
 
     fn window_pressed(&mut self, code: u32, position: Point<f64, Logical>) {
-        let Some((id, ..)) = self.surface_at(position) else {
-            return;
+        let (id, part) = match self.hit_at(position) {
+            Some(Hit::Surface(id, ..)) => (id, None),
+            Some(Hit::Frame(id, part)) => (id, Some(part)),
+            Some(Hit::Popup(..)) | None => return,
         };
         self.activate_window(id);
         if !self.input.is_super_down {
+            if let (Some(part), MouseButton::Left) = (part, MouseButton::from_code(code)) {
+                self.frame_pressed(id, part);
+            }
             return;
         }
         match MouseButton::from_code(code) {
@@ -298,6 +327,55 @@ impl Compositor {
             }
             MouseButton::Middle | MouseButton::Other => {}
         }
+    }
+
+    fn frame_pressed(&mut self, id: WindowId, part: FramePart) {
+        match part {
+            FramePart::Title => {
+                let now = Instant::now();
+                let is_double_click = self
+                    .input
+                    .title_click
+                    .take()
+                    .is_some_and(|(last, time)| last == id && now.duration_since(time) <= DOUBLE_CLICK_TIME);
+                if is_double_click {
+                    self.toggle_maximized(id);
+                } else {
+                    self.input.title_click = Some((id, now));
+                    self.start_drag(id, DragKind::Move);
+                }
+            }
+            FramePart::Border(edges) => self.start_drag(id, DragKind::Resize(edges)),
+            FramePart::Minimize | FramePart::Maximize | FramePart::Close => {
+                self.input.pressed_frame = Some((id, part));
+            }
+        }
+    }
+
+    /// Uses a title bar button if the pointer is still on it.
+    fn frame_released(&mut self) {
+        let pressed = self.input.pressed_frame.take();
+        if pressed != self.input.hovered_frame {
+            return;
+        }
+        match pressed {
+            Some((id, FramePart::Close)) => self.close_window(id),
+            Some((id, FramePart::Minimize)) => self.minimize_window(id),
+            Some((id, FramePart::Maximize)) => self.toggle_maximized(id),
+            _ => {}
+        }
+    }
+
+    fn toggle_maximized(&mut self, id: WindowId) {
+        let Some(managed) = self.window(id).filter(|managed| managed.can_resize()) else {
+            return;
+        };
+        let placement = if managed.placement == Placement::Maximized {
+            Placement::Floating
+        } else {
+            Placement::Maximized
+        };
+        self.place_window(id, placement);
     }
 
     /// Picks the corner of a window that is closest to a position.
@@ -376,6 +454,7 @@ impl Compositor {
         if let Some(managed) = self.window_mut(drag.window) {
             managed.location = location;
             managed.anchor = None;
+            managed.tell_x11_place();
         }
         self.input.snap = snap_target(position, work_area);
     }
@@ -416,6 +495,25 @@ impl Compositor {
             });
             toplevel.send_pending_configure();
         }
+        self.resize_x11(drag, edges, size);
+    }
+
+    fn resize_x11(&mut self, drag: Drag, edges: Edges, size: Size<i32, Logical>) {
+        let Some(managed) = self.window_mut(drag.window) else {
+            return;
+        };
+        let Some(surface) = managed.window.x11_surface().cloned() else {
+            return;
+        };
+        managed.location = anchored_location(drag.frame_start, edges, size);
+        let area = managed.x11_area(size);
+        // The program may answer later, so the frame stays around what it has drawn.
+        if let Some(area) = area
+            && let Err(error) = surface.configure_with_sync(area, None)
+        {
+            warn!(%error, "Could not resize an X11 window");
+        }
+        managed.location = anchored_location(drag.frame_start, edges, managed.frame().size);
     }
 
     fn finish_drag(&mut self) {

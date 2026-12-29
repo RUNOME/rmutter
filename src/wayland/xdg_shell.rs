@@ -15,10 +15,13 @@ use smithay::{
 };
 use tracing::{debug, warn};
 
-use crate::core::{
-    drag::{DragKind, Edges},
-    state::Compositor,
-    window::{Placement, WindowId},
+use crate::{
+    core::{
+        drag::{DragKind, Edges},
+        state::Compositor,
+        window::{Placement, WindowId},
+    },
+    x11::KeyboardFocus,
 };
 
 fn edges(edge: ResizeEdge) -> Edges {
@@ -105,7 +108,10 @@ impl XdgShellHandler for Compositor {
             return;
         };
         let seat = self.seat.clone();
-        let mut grab = match self.popups.grab_popup(root, kind, &seat, serial) {
+        let mut grab = match self
+            .popups
+            .grab_popup(KeyboardFocus::Surface(root), kind, &seat, serial)
+        {
             Ok(grab) => grab,
             Err(error) => {
                 debug!(%error, "A popup could not take input");

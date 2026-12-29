@@ -20,6 +20,7 @@ use smithay::{
         single_pixel_buffer::SinglePixelBufferState,
         viewporter::ViewporterState,
         xdg_activation::XdgActivationState,
+        xwayland_shell::XWaylandShellState,
     },
 };
 
@@ -36,6 +37,7 @@ pub(crate) struct Protocols {
     pub syncobj: Option<DrmSyncobjState>,
     pub xdg_activation: XdgActivationState,
     pub xdg_shell: XdgShellState,
+    pub xwayland_shell: XWaylandShellState,
 }
 
 impl Protocols {
@@ -55,6 +57,7 @@ impl Protocols {
             syncobj: None,
             xdg_activation: XdgActivationState::new::<Compositor>(display),
             xdg_shell: XdgShellState::new::<Compositor>(display),
+            xwayland_shell: XWaylandShellState::new::<Compositor>(display),
         }
     }
 }

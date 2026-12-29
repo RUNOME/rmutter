@@ -14,6 +14,7 @@ use smithay::{
     input::pointer::CursorImageStatus,
     output::Output,
     wayland::dmabuf::DmabufFeedbackBuilder,
+    xwayland::X11Surface,
 };
 
 use self::{native::NativeBackend, nested::NestedBackend};
@@ -75,7 +76,8 @@ impl Compositor {
             CursorImageStatus::Surface(surface) => Some(surface),
             _ => None,
         };
-        for surface in cursor.into_iter().chain(&self.drag_icon) {
+        let popups: Vec<_> = self.x11.popups.iter().filter_map(X11Surface::wl_surface).collect();
+        for surface in cursor.into_iter().chain(&self.drag_icon).chain(&popups) {
             send_frames_surface_tree(surface, output, time, Some(Duration::ZERO), |_, _| Some(output.clone()));
         }
     }

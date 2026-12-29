@@ -1,6 +1,7 @@
 //! Window management.
 
 pub mod drag;
+pub mod frame;
 pub mod input;
 pub mod keybindings;
 pub mod placement;

@@ -20,6 +20,7 @@ use smithay::{
         calloop::{
             EventLoop, Interest, LoopHandle, LoopSignal, Mode, PostAction, RegistrationToken,
             generic::Generic,
+            ping::{Ping, make_ping},
             timer::{TimeoutAction, Timer},
         },
         wayland_server::{
@@ -41,6 +42,7 @@ use crate::{
     backends::{Backend, Display as Target, native::NativeBackend, nested::NestedBackend},
     compositor::cursor::CursorPictures,
     wayland::Protocols,
+    x11::X11,
 };
 
 const KEY_REPEAT_DELAY_MS: i32 = 500;
@@ -83,6 +85,16 @@ impl ClientData for ClientState {
     fn disconnected(&self, _id: ClientId, _reason: DisconnectReason) {}
 }
 
+/// Lets other threads draw the screen again, so the shell sees what they did.
+#[derive(Clone, Debug)]
+pub struct Waker(Ping);
+
+impl Waker {
+    pub fn wake(&self) {
+        self.0.ping();
+    }
+}
+
 pub struct Compositor {
     pub(crate) display: DisplayHandle,
     pub(crate) handle: LoopHandle<'static, Compositor>,
@@ -110,6 +122,10 @@ pub struct Compositor {
     pub(crate) workspaces: Workspaces,
     /// None while the shell itself is running.
     shell: Option<Box<dyn Shell>>,
+    pub(crate) x11: X11,
+    /// Set once the shell knows that programs can start.
+    is_ready: bool,
+    waker: Waker,
     insets: Insets,
     children: Vec<Child>,
     redraw_timer: Option<RegistrationToken>,
@@ -118,13 +134,7 @@ pub struct Compositor {
 
 impl Compositor {
     /// Runs a desktop until the user leaves it.
-    ///
-    /// The callback runs once programs can connect.
-    pub fn run(
-        shell: Box<dyn Shell>,
-        target: Target,
-        on_ready: impl FnOnce(&mut Compositor),
-    ) -> Result<(), StartError> {
+    pub fn run(shell: Box<dyn Shell>, target: Target) -> Result<(), StartError> {
         let mut event_loop: EventLoop<'static, Compositor> =
             EventLoop::try_new().map_err(|error| StartError::new("create the event loop", error))?;
         let mut state = Self::new(&event_loop, shell)?;
@@ -132,11 +142,32 @@ impl Compositor {
             Target::Window { scale } => NestedBackend::start(&mut state, scale)?,
             Target::Screen { scale } => NativeBackend::start(&mut state, scale)?,
         }
-        info!(socket = state.socket_name, "Ready for programs");
-        on_ready(&mut state);
+        state.start_xwayland();
         event_loop
             .run(None, &mut state, Compositor::after_events)
             .map_err(|error| StartError::new("keep the event loop running", error))
+    }
+
+    /// Reports that programs can start, which only counts the first time.
+    pub(crate) fn programs_can_start(&mut self) {
+        if !self.is_ready {
+            self.is_ready = true;
+            info!(socket = self.socket_name, "Ready for programs");
+            self.with_shell(|shell, compositor| shell.started(compositor));
+        }
+    }
+
+    /// Returns a handle that lets other threads draw the screen again.
+    pub fn waker(&self) -> Waker {
+        self.waker.clone()
+    }
+
+    /// Returns the variables that lead programs to this desktop.
+    pub fn program_variables(&self) -> Vec<(&'static str, String)> {
+        let x11 = self.x11.display_name().map(|name| ("DISPLAY", name));
+        std::iter::once(("WAYLAND_DISPLAY", self.socket_name.clone()))
+            .chain(x11)
+            .collect()
     }
 
     fn new(event_loop: &EventLoop<'static, Compositor>, shell: Box<dyn Shell>) -> Result<Self, StartError> {
@@ -158,6 +189,11 @@ impl Compositor {
                 TimeoutAction::ToDuration(CHILD_CHECK_INTERVAL)
             })
             .map_err(|error| StartError::new("watch started programs", error))?;
+        let (ping, wake_ups) = make_ping().map_err(|error| StartError::new("listen to other threads", error))?;
+        handle
+            .insert_source(wake_ups, |(), (), state| state.queue_redraw())
+            .map_err(|error| StartError::new("listen to other threads", error))?;
+        let waker = Waker(ping);
         Ok(Self {
             display: display_handle,
             handle,
@@ -182,6 +218,9 @@ impl Compositor {
             workspaces: Workspaces::default(),
             insets: shell.insets(),
             shell: Some(shell),
+            x11: X11::default(),
+            is_ready: false,
+            waker,
             children: Vec::new(),
             redraw_timer: None,
             start_time: Instant::now(),
@@ -263,10 +302,10 @@ impl Compositor {
         };
         let started = Command::new(program)
             .args(arguments)
-            .env("WAYLAND_DISPLAY", &self.socket_name)
+            .env_remove("DISPLAY")
+            .envs(self.program_variables())
             .env("XDG_SESSION_TYPE", "wayland")
             .env("XDG_CURRENT_DESKTOP", "RNOME:GNOME")
-            .env_remove("DISPLAY")
             .stdin(Stdio::null())
             .spawn();
         match started {

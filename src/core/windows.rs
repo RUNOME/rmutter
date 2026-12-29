@@ -7,12 +7,15 @@ use smithay::{
         wayland_server::protocol::wl_surface::WlSurface,
     },
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size},
+    xwayland::X11Surface,
 };
+use tracing::warn;
 
 use super::{
     drag::anchored_location,
+    frame::{FramePart, part_at},
     keybindings::ShellAction,
-    placement::{comfortable_frame, first_position, opens_maximized, placed_area},
+    placement::{centered_over, comfortable_frame, first_position, opens_maximized, placed_area},
     state::Compositor,
     window::{ManagedWindow, Placement, Side, WindowId},
     workspaces::Step,
@@ -65,18 +68,29 @@ impl Compositor {
             .map(|managed| managed.id)
     }
 
-    /// Returns the program surface at a position and where that surface starts.
-    pub(crate) fn surface_at(
-        &self,
-        position: Point<f64, Logical>,
-    ) -> Option<(WindowId, WlSurface, Point<f64, Logical>)> {
-        self.visible_windows().rev().find_map(|managed| {
-            let origin = managed.location - managed.window.geometry().loc;
-            let found = managed
+    /// Returns what is in front at a position, apart from the shell.
+    pub(crate) fn hit_at(&self, position: Point<f64, Logical>) -> Option<Hit> {
+        let popup = self.x11.popups.iter().rev().find_map(|popup| {
+            let origin = popup.last_configure().loc;
+            let found = popup.surface_under(position, origin, WindowSurfaceType::ALL);
+            let (surface, start) = found?;
+            Some(Hit::Popup(surface, start.to_f64()))
+        });
+        popup.or_else(|| {
+            self.visible_windows()
+                .rev()
+                .find_map(|managed| hit_window(managed, position))
+        })
+    }
+
+    /// Returns the window that an X11 dialog belongs to.
+    fn x11_parent(&self, id: WindowId) -> Option<&ManagedWindow> {
+        let parent = self.window(id)?.window.x11_surface()?.is_transient_for()?;
+        self.windows().find(|managed| {
+            managed
                 .window
-                .surface_under(position - origin.to_f64(), WindowSurfaceType::ALL);
-            let (surface, offset) = found?;
-            Some((managed.id, surface, (offset + origin).to_f64()))
+                .x11_surface()
+                .is_some_and(|surface| surface.window_id() == parent)
         })
     }
 
@@ -110,14 +124,20 @@ impl Compositor {
         let active = self.workspaces.active();
         let output = self.output.clone();
         let screen = self.screen();
+        let parent = self.x11_parent(id).map(ManagedWindow::frame);
         let Some(managed) = self.window_mut(id) else {
             return;
         };
         managed.is_mapped = true;
+        managed.remember_x11_shadows();
         managed.workspace = active;
-        let size = managed.window.geometry().size;
+        let size = managed.frame().size;
+        let can_resize = managed.can_resize();
         let is_floating = managed.placement == Placement::Floating;
-        let position = first_position(size, work_area, &taken);
+        let position = parent.map_or_else(
+            || first_position(size, work_area, &taken),
+            |parent| centered_over(parent, size, work_area),
+        );
         if is_floating {
             managed.location = position;
         } else {
@@ -127,10 +147,7 @@ impl Compositor {
         if let Some(output) = &output {
             managed.window.output_enter(output, Rectangle::from_size(size));
         }
-        let can_resize = {
-            let (min, max) = managed.size_limits();
-            max.w == 0 || max != min
-        };
+        managed.tell_x11_place();
         if is_floating && can_resize && opens_maximized(size, work_area) {
             self.place_window(id, Placement::Maximized);
             if let Some(managed) = self.window_mut(id) {
@@ -148,14 +165,22 @@ impl Compositor {
             return;
         };
         managed.window.refresh();
+        managed.remember_x11_shadows();
+        managed.refresh_x11_place();
         let Some(anchor) = managed.anchor else {
             return;
         };
-        managed.location = anchored_location(anchor.start, anchor.edges, managed.window.geometry().size);
-        let is_still_resizing = managed.window.toplevel().is_some_and(|toplevel| {
-            toplevel
-                .with_committed_state(|state| state.is_some_and(|state| state.states.contains(ToplevelFlag::Resizing)))
-        });
+        managed.location = anchored_location(anchor.start, anchor.edges, managed.frame().size);
+        let is_x11_behind = managed
+            .window
+            .x11_surface()
+            .is_some_and(|surface| surface.pending_configure().is_some() || surface.buffered_configure().is_some());
+        let is_still_resizing = is_x11_behind
+            || managed.window.toplevel().is_some_and(|toplevel| {
+                toplevel.with_committed_state(|state| {
+                    state.is_some_and(|state| state.states.contains(ToplevelFlag::Resizing))
+                })
+            });
         if !is_dragged && !is_still_resizing {
             managed.anchor = None;
         }
@@ -202,6 +227,7 @@ impl Compositor {
             return;
         };
         managed.is_minimized = false;
+        tell_x11_hidden(managed, false);
         let workspace = managed.workspace;
         if self.workspaces.activate(workspace) {
             self.tidy_workspaces();
@@ -238,22 +264,33 @@ impl Compositor {
                 toplevel.send_pending_configure();
             }
         }
-        let surface = id.and_then(|id| self.window(id)).and_then(ManagedWindow::surface);
+        self.match_x11_stacking();
+        let focus = id
+            .and_then(|id| self.window(id))
+            .and_then(ManagedWindow::keyboard_focus);
         let keyboard = self.keyboard.clone();
-        keyboard.set_focus(self, surface, SERIAL_COUNTER.next_serial());
+        keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
         self.queue_redraw();
     }
 
     /// Asks a program to close a window.
     pub fn close_window(&mut self, id: WindowId) {
-        if let Some(toplevel) = self.window(id).and_then(|managed| managed.window.toplevel()) {
+        let Some(managed) = self.window(id) else {
+            return;
+        };
+        if let Some(toplevel) = managed.window.toplevel() {
             toplevel.send_close();
+        } else if let Some(surface) = managed.window.x11_surface()
+            && let Err(error) = surface.close()
+        {
+            warn!(%error, "Could not close an X11 window");
         }
     }
 
     pub fn minimize_window(&mut self, id: WindowId) {
         if let Some(managed) = self.window_mut(id) {
             managed.is_minimized = true;
+            tell_x11_hidden(managed, true);
         }
         if self.focused == Some(id) {
             self.focus_most_recent();
@@ -309,6 +346,7 @@ impl Compositor {
                 apply_placement(managed, Some(area.size));
             }
         }
+        self.update_x11_scale();
         self.queue_redraw();
     }
 
@@ -359,8 +397,68 @@ impl Compositor {
     }
 }
 
+/// What the pointer is over, apart from the shell.
+pub(crate) enum Hit {
+    /// The surface of a program and where that surface starts.
+    Surface(WindowId, WlSurface, Point<f64, Logical>),
+    /// A menu or tooltip of an X11 program.
+    Popup(WlSurface, Point<f64, Logical>),
+    /// A title bar or border this desktop draws.
+    Frame(WindowId, FramePart),
+}
+
+fn hit_window(managed: &ManagedWindow, position: Point<f64, Logical>) -> Option<Hit> {
+    let origin = managed.surface_origin();
+    let found = managed
+        .window
+        .surface_under(position - origin.to_f64(), WindowSurfaceType::ALL);
+    if let Some((surface, offset)) = found {
+        return Some(Hit::Surface(managed.id, surface, (offset + origin).to_f64()));
+    }
+    if managed.title_bar_height() == 0 {
+        return None;
+    }
+    let frame = managed.frame();
+    let inside = position - frame.loc.to_f64();
+    let size = rtk::Size::new(frame.size.w as f32, frame.size.h as f32);
+    let can_resize = managed.can_resize() && managed.placement == Placement::Floating;
+    let part = part_at(
+        size,
+        rtk::Point::new(inside.x as f32, inside.y as f32),
+        managed.can_resize(),
+    )?;
+    let is_usable = can_resize || !matches!(part, FramePart::Border(_));
+    is_usable.then_some(Hit::Frame(managed.id, part))
+}
+
+fn tell_x11_hidden(managed: &ManagedWindow, is_hidden: bool) {
+    if let Some(surface) = managed.window.x11_surface()
+        && surface.is_hidden() != is_hidden
+        && let Err(error) = surface.set_hidden(is_hidden)
+    {
+        warn!(%error, "Could not tell an X11 program whether its window is shown");
+    }
+}
+
+fn apply_x11_placement(managed: &ManagedWindow, surface: &X11Surface, size: Option<Size<i32, Logical>>) {
+    let told = surface
+        .set_maximized(managed.placement == Placement::Maximized)
+        .and_then(|()| surface.set_fullscreen(managed.placement == Placement::Fullscreen));
+    if let Err(error) = told {
+        warn!(%error, "Could not tell an X11 program how its window is placed");
+    }
+    let area = managed.x11_area(size.unwrap_or(managed.frame().size));
+    if let Err(error) = surface.configure(area) {
+        warn!(%error, "Could not give an X11 window its size");
+    }
+}
+
 /// Tells a program which area its window has to fill.
 fn apply_placement(managed: &ManagedWindow, size: Option<Size<i32, Logical>>) {
+    if let Some(surface) = managed.window.x11_surface() {
+        apply_x11_placement(managed, surface, size);
+        return;
+    }
     let Some(toplevel) = managed.window.toplevel() else {
         return;
     };

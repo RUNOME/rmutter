@@ -2,8 +2,8 @@
 
 use smithay::input::keyboard::Keysym;
 
-use super::{input::MouseButton, keybindings::ShellAction, placement::Insets, state::Compositor};
-use crate::compositor::Actor;
+use super::{frame::TitleBar, input::MouseButton, keybindings::ShellAction, placement::Insets, state::Compositor};
+use crate::compositor::{Actor, Texture};
 
 /// A key pressed while the shell has the keyboard.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -15,11 +15,17 @@ pub struct KeyPress {
 
 /// Draws the desktop and reacts to input that is not for a program.
 pub trait Shell {
+    /// Reports once that programs can connect.
+    fn started(&mut self, compositor: &mut Compositor);
+
     /// Returns the space at the screen edges that windows leave free.
     fn insets(&self) -> Insets;
 
     /// Returns everything on the screen, front to back.
     fn paint(&mut self, compositor: &mut Compositor, screen: rtk::Size, scale: f32) -> Vec<Actor>;
+
+    /// Draws the title bar of a window that has none of its own.
+    fn title_bar(&mut self, title_bar: TitleBar, scale: f32) -> Texture;
 
     /// Returns whether the next frame will differ without any input.
     fn is_animating(&self) -> bool;
