@@ -39,17 +39,19 @@ fn beside_text(
 impl Compositor {
     /// Puts the suggestions of the input method next to the text cursor.
     pub(super) fn place_suggestions(&self, popup: &PopupSurface) {
-        let window = popup
-            .get_parent()
-            .and_then(|parent| self.window_of(&parent.surface))
-            .and_then(|id| self.window(id));
+        let Some(parent) = popup.get_parent() else {
+            return;
+        };
+        let window = self.window_of(&parent.surface).and_then(|id| self.window(id));
         let Some(managed) = window else {
             return;
         };
         let mut room = self.work_area(self.screen_of(managed));
         room.loc -= managed.surface_origin();
         let size = bbox_from_surface_tree(popup.wl_surface(), Point::<i32, Logical>::default()).size;
-        popup.set_location(beside_text(popup.text_input_rectangle(), size, room));
+        let place = beside_text(popup.text_input_rectangle(), size, room);
+        // The popup keeps the shadow size its window had at first, which goes away when the window is maximized.
+        popup.set_location(place + parent.location.loc - managed.window.geometry().loc);
     }
 }
 
