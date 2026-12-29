@@ -24,7 +24,7 @@ use smithay::{
             timer::{TimeoutAction, Timer},
         },
         wayland_server::{
-            Display, DisplayHandle,
+            Client, Display, DisplayHandle,
             backend::{ClientData, ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
         },
@@ -78,6 +78,8 @@ impl std::error::Error for StartError {}
 #[derive(Default)]
 pub(crate) struct ClientState {
     pub compositor: CompositorClientState,
+    /// Whether this is the input method, which may read and send keys.
+    pub is_input_method: bool,
 }
 
 impl ClientData for ClientState {
@@ -139,6 +141,7 @@ pub struct Compositor {
     waker: Waker,
     insets: Insets,
     children: Vec<Child>,
+    pub(super) input_method: Option<Client>,
     redraw_timer: Option<RegistrationToken>,
     pub(crate) start_time: Instant,
 }
@@ -175,6 +178,7 @@ impl Compositor {
             self.is_ready = true;
             info!(socket = self.socket_name, "Ready for programs");
             self.with_shell(|shell, compositor| shell.started(compositor));
+            self.start_input_method();
         }
     }
 
@@ -249,6 +253,7 @@ impl Compositor {
             is_ready: false,
             waker,
             children: Vec::new(),
+            input_method: None,
             redraw_timer: None,
             start_time: Instant::now(),
         })
@@ -321,20 +326,28 @@ impl Compositor {
         &self.workspaces
     }
 
+    pub(super) fn can_start_programs(&self) -> bool {
+        self.is_ready
+    }
+
     /// Starts a program inside this desktop.
     pub fn launch(&mut self, command: &[String]) {
+        self.launch_with(command, |command| command.stdin(Stdio::null()));
+    }
+
+    /// Starts a program after a change to how it starts.
+    pub(super) fn launch_with(&mut self, command: &[String], change: impl FnOnce(&mut Command) -> &mut Command) {
         let Some((program, arguments)) = command.split_first() else {
             return;
         };
-        let started = Command::new(program)
+        let mut command = Command::new(program);
+        command
             .args(arguments)
             .env_remove("DISPLAY")
             .envs(self.program_variables())
             .env("XDG_SESSION_TYPE", "wayland")
-            .env("XDG_CURRENT_DESKTOP", "RNOME:GNOME")
-            .stdin(Stdio::null())
-            .spawn();
-        match started {
+            .env("XDG_CURRENT_DESKTOP", "RNOME:GNOME");
+        match change(&mut command).spawn() {
             Ok(child) => self.children.push(child),
             Err(error) => warn!(%error, program, "Could not start a program"),
         }

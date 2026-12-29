@@ -142,11 +142,14 @@ impl Compositor {
     }
 
     fn popup_committed(&mut self, surface: &WlSurface) {
-        if let Some(PopupKind::Xdg(popup)) = self.popups.find_popup(surface)
-            && !popup.is_initial_configure_sent()
-            && let Err(error) = popup.send_configure()
-        {
-            warn!(%error, "Could not place a popup");
+        match self.popups.find_popup(surface) {
+            Some(PopupKind::Xdg(popup)) if !popup.is_initial_configure_sent() => {
+                if let Err(error) = popup.send_configure() {
+                    warn!(%error, "Could not place a popup");
+                }
+            }
+            Some(PopupKind::InputMethod(popup)) => self.place_suggestions(&popup),
+            Some(PopupKind::Xdg(_)) | None => {}
         }
     }
 }

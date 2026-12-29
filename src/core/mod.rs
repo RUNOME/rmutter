@@ -5,6 +5,7 @@ pub mod drag;
 pub mod frame;
 mod gestures;
 pub mod input;
+mod input_method;
 pub mod keybindings;
 mod lock;
 pub mod placement;

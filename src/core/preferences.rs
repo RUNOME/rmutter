@@ -16,6 +16,8 @@ pub struct Preferences {
     pub has_tap_to_click: bool,
     /// Names of a layout and its variant, where nothing means the one of the computer.
     pub keyboard_layout: (String, String),
+    /// The command of the program that helps to type other languages, or nothing for none.
+    pub input_method: Vec<String>,
 }
 
 impl Default for Preferences {
@@ -26,6 +28,7 @@ impl Default for Preferences {
             has_natural_scrolling: true,
             has_tap_to_click: true,
             keyboard_layout: (String::new(), String::new()),
+            input_method: Vec::new(),
         }
     }
 }
@@ -61,11 +64,15 @@ impl Compositor {
             return;
         }
         let has_new_layout = self.preferences.keyboard_layout != preferences.keyboard_layout;
+        let has_new_input_method = self.preferences.input_method != preferences.input_method;
         self.preferences = preferences;
         // The shell can call this while a frame is drawn, when the screen cannot change.
         self.handle.insert_idle(move |state| {
             if has_new_layout {
                 state.load_keyboard_layout();
+            }
+            if has_new_input_method {
+                state.start_input_method();
             }
             state.with_native(|state, native| native.set_up_pointers(&state.preferences));
             state.update_scale();

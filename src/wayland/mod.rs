@@ -2,6 +2,7 @@
 
 pub(crate) mod data;
 mod idle;
+mod input_method;
 mod surfaces;
 mod xdg_shell;
 
@@ -15,6 +16,7 @@ use smithay::{
         drm_syncobj::DrmSyncobjState,
         fractional_scale::FractionalScaleManagerState,
         idle_inhibit::IdleInhibitManagerState,
+        input_method::InputMethodManagerState,
         output::OutputManagerState,
         pointer_constraints::PointerConstraintsState,
         pointer_gestures::PointerGesturesState,
@@ -23,7 +25,9 @@ use smithay::{
         shell::xdg::XdgShellState,
         shm::ShmState,
         single_pixel_buffer::SinglePixelBufferState,
+        text_input::TextInputManagerState,
         viewporter::ViewporterState,
+        virtual_keyboard::VirtualKeyboardManagerState,
         xdg_activation::XdgActivationState,
         xdg_foreign::{XdgForeignHandler, XdgForeignState},
         xwayland_shell::XWaylandShellState,
@@ -52,12 +56,15 @@ impl Protocols {
         CursorShapeManagerState::new::<Compositor>(display);
         FractionalScaleManagerState::new::<Compositor>(display);
         IdleInhibitManagerState::new::<Compositor>(display);
+        InputMethodManagerState::new::<Compositor, _>(display, input_method::may_use_keys);
         OutputManagerState::new_with_xdg_output::<Compositor>(display);
         PointerConstraintsState::new::<Compositor>(display);
         PointerGesturesState::new::<Compositor>(display);
         RelativePointerManagerState::new::<Compositor>(display);
         SinglePixelBufferState::new::<Compositor>(display);
+        TextInputManagerState::new::<Compositor>(display);
         ViewporterState::new::<Compositor>(display);
+        VirtualKeyboardManagerState::new::<Compositor, _>(display, input_method::may_use_keys);
         Self {
             compositor: CompositorState::new::<Compositor>(display),
             data_device: DataDeviceState::new::<Compositor>(display),
