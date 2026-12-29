@@ -48,6 +48,15 @@ impl MediaKey {
     }
 }
 
+/// The part of the screen the user wants a picture of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PicturePart {
+    /// The user picks an area first.
+    Chosen,
+    Screen,
+    ActiveWindow,
+}
+
 /// Something the user asked the shell for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellAction {
@@ -62,6 +71,7 @@ pub enum ShellAction {
     /// The user wants to lock the desktop.
     Lock,
     Media(MediaKey),
+    TakePicture(PicturePart),
     /// Another workspace came into view.
     WorkspaceChanged,
 }
@@ -98,6 +108,14 @@ pub(crate) fn shortcut(modifiers: &ModifiersState, typed: Keysym, key: Keysym) -
     }
     if let Some(media) = MediaKey::from_keysym(typed) {
         return Some(Shortcut::Shell(ShellAction::Media(media)));
+    }
+    if key == Keysym::Print {
+        let part = match (modifiers.alt, modifiers.shift) {
+            (true, _) => PicturePart::ActiveWindow,
+            (false, true) => PicturePart::Screen,
+            (false, false) => PicturePart::Chosen,
+        };
+        return Some(Shortcut::Shell(ShellAction::TakePicture(part)));
     }
     let is_tab = matches!(key, Keysym::Tab | Keysym::ISO_Left_Tab);
     if is_tab && (modifiers.alt || modifiers.logo) {

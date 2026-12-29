@@ -20,12 +20,15 @@ use smithay::{
 use self::{native::NativeBackend, nested::NestedBackend};
 use crate::core::state::Compositor;
 
-/// Where the desktop appears.
+/// The color behind everything.
+pub(crate) const BACKDROP: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+
+/// Where the desktop appears, with a scale that the user cannot change if one is given.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Display {
     /// In a window of another desktop.
-    Window { scale: f64 },
-    /// On the screen of this computer, with a scale that fits the screen unless one is given.
+    Window { scale: Option<f64> },
+    /// On the screen of this computer.
     Screen { scale: Option<f64> },
 }
 

@@ -1,6 +1,6 @@
 //! Clipboard, drag and drop, and requests to come to the front.
 
-use std::os::fd::OwnedFd;
+use std::{fs::File, io::Write, os::fd::OwnedFd, sync::Arc, thread};
 
 use smithay::{
     input::{
@@ -13,29 +13,70 @@ use smithay::{
     wayland::{
         selection::{
             SelectionHandler, SelectionSource, SelectionTarget,
-            data_device::{DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler},
+            data_device::{DataDeviceHandler, DataDeviceState, WaylandDndGrabHandler, set_data_device_selection},
             primary_selection::{PrimarySelectionHandler, PrimarySelectionState},
         },
         xdg_activation::{XdgActivationHandler, XdgActivationState, XdgActivationToken, XdgActivationTokenData},
     },
 };
 
+use tracing::{debug, warn};
+
 use crate::core::state::Compositor;
+
+/// Who answers when a program pastes something that no Wayland program copied.
+#[derive(Clone, Debug)]
+pub enum SelectionOwner {
+    X11,
+    Shell(Arc<Vec<u8>>),
+}
 
 /// How long a request to come to the front stays valid.
 const ACTIVATION_TOKEN_SECONDS: u64 = 10;
 
 impl SelectionHandler for Compositor {
-    /// Only X11 programs set a selection that needs help from here, so there is nothing to tell apart.
-    type SelectionUserData = ();
+    type SelectionUserData = SelectionOwner;
 
     fn new_selection(&mut self, target: SelectionTarget, source: Option<SelectionSource>, _seat: Seat<Self>) {
         self.x11
             .offer_selection(target, source.map(|source| source.mime_types()));
     }
 
-    fn send_selection(&mut self, target: SelectionTarget, mime_type: String, fd: OwnedFd, _seat: Seat<Self>, (): &()) {
-        self.x11.send_selection(target, mime_type, fd);
+    fn send_selection(
+        &mut self,
+        target: SelectionTarget,
+        mime_type: String,
+        fd: OwnedFd,
+        _seat: Seat<Self>,
+        owner: &SelectionOwner,
+    ) {
+        match owner {
+            SelectionOwner::X11 => self.x11.send_selection(target, mime_type, fd),
+            SelectionOwner::Shell(bytes) => write_selection(bytes.clone(), fd),
+        }
+    }
+}
+
+/// Hands a selection of the shell to a program, which may read as slowly as it wants.
+pub(crate) fn write_selection(bytes: Arc<Vec<u8>>, fd: OwnedFd) {
+    let started = thread::Builder::new().name("clipboard".to_owned()).spawn(move || {
+        if let Err(error) = File::from(fd).write_all(&bytes) {
+            debug!(%error, "A program stopped reading the clipboard");
+        }
+    });
+    if let Err(error) = started {
+        warn!(%error, "The clipboard could not be handed over");
+    }
+}
+
+impl Compositor {
+    /// Puts something on the clipboard that programs can paste.
+    pub fn copy(&mut self, mime_type: &str, bytes: Arc<Vec<u8>>) {
+        let mime_types = vec![mime_type.to_owned()];
+        self.x11
+            .offer_selection(SelectionTarget::Clipboard, Some(mime_types.clone()));
+        let owner = SelectionOwner::Shell(bytes);
+        set_data_device_selection(&self.display, &self.seat, mime_types, owner);
     }
 }
 

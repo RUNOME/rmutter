@@ -2,7 +2,10 @@
 
 use smithay::input::keyboard::Keysym;
 
-use super::{frame::TitleBar, input::MouseButton, keybindings::ShellAction, placement::Insets, state::Compositor};
+use super::{
+    capture::Picture, frame::TitleBar, input::MouseButton, keybindings::ShellAction, placement::Insets,
+    state::Compositor,
+};
 use crate::compositor::{Actor, Texture};
 
 /// A key pressed while the shell has the keyboard.
@@ -51,4 +54,12 @@ pub trait Shell {
     fn key(&mut self, compositor: &mut Compositor, press: KeyPress);
 
     fn action(&mut self, compositor: &mut Compositor, action: ShellAction);
+
+    /// Returns whether X11 programs may run here.
+    fn allows_x11(&self) -> bool {
+        true
+    }
+
+    /// Receives the picture that was asked for with [`Compositor::take_picture`].
+    fn picture_taken(&mut self, _compositor: &mut Compositor, _picture: Picture) {}
 }

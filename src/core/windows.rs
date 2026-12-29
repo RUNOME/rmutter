@@ -15,7 +15,7 @@ use super::{
     drag::anchored_location,
     frame::{FramePart, part_at},
     keybindings::ShellAction,
-    placement::{centered_over, comfortable_frame, first_position, opens_maximized, placed_area},
+    placement::{centered_over, comfortable_frame, first_position, kept_inside, opens_maximized, placed_area},
     state::Compositor,
     window::{ManagedWindow, Placement, Side, WindowId},
     workspaces::Step,
@@ -326,7 +326,11 @@ impl Compositor {
         }
         managed.placement = placement;
         managed.anchor = None;
-        let area = placed_area(placement, work_area, screen).or(managed.restore);
+        // The screen may have become smaller since the window had this place.
+        let restored = managed
+            .restore
+            .map(|frame| Rectangle::new(kept_inside(frame, work_area), frame.size));
+        let area = placed_area(placement, work_area, screen).or(restored);
         if let Some(area) = area {
             managed.location = area.loc;
         }
@@ -354,6 +358,8 @@ impl Compositor {
             if let Some(area) = placed_area(managed.placement, work_area, screen) {
                 managed.location = area.loc;
                 apply_placement(managed, Some(area.size));
+            } else {
+                managed.location = kept_inside(managed.frame(), work_area);
             }
         }
         self.update_x11_scale();

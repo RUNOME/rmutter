@@ -75,12 +75,17 @@ pub fn opens_maximized(size: Size<i32, Logical>, work_area: Area) -> bool {
 /// Returns where a dialog goes so that it is in the middle of its parent and on the screen.
 pub fn centered_over(parent: Area, size: Size<i32, Logical>, work_area: Area) -> Point<i32, Logical> {
     let centered = |start: i32, room: i32, length: i32| start + (room - length) / 2;
-    let limited = |value: i32, start: i32, room: i32, length: i32| value.min(start + room - length).max(start);
     let x = centered(parent.loc.x, parent.size.w, size.w);
     let y = centered(parent.loc.y, parent.size.h, size.h);
+    kept_inside(Rectangle::new((x, y).into(), size), work_area)
+}
+
+/// Returns the closest position where a window is on the screen, or at least its title bar when it is too large.
+pub fn kept_inside(frame: Area, work_area: Area) -> Point<i32, Logical> {
+    let limited = |value: i32, start: i32, room: i32, length: i32| value.min(start + room - length).max(start);
     Point::from((
-        limited(x, work_area.loc.x, work_area.size.w, size.w),
-        limited(y, work_area.loc.y, work_area.size.h, size.h),
+        limited(frame.loc.x, work_area.loc.x, work_area.size.w, frame.size.w),
+        limited(frame.loc.y, work_area.loc.y, work_area.size.h, frame.size.h),
     ))
 }
 
@@ -164,6 +169,15 @@ mod tests {
     fn a_window_that_was_too_large_is_restored_on_the_screen() {
         let frame = comfortable_frame((4000, 300).into(), work_area());
         assert_eq!(frame, Rectangle::new((125, 266).into(), (750, 300).into()));
+    }
+
+    #[test]
+    fn windows_come_back_when_the_screen_shrinks() {
+        let lost = Rectangle::new((900, 700).into(), (300, 200).into());
+        let position = kept_inside(lost, work_area());
+        assert!(work_area().contains_rect(Rectangle::new(position, lost.size)));
+        let visible = Rectangle::new((100, 100).into(), (300, 200).into());
+        assert_eq!(kept_inside(visible, work_area()), visible.loc);
     }
 
     #[test]

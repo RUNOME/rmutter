@@ -33,6 +33,7 @@ use crate::core::{
     state::Compositor,
     window::{Placement, WindowId},
 };
+use crate::wayland::data::{SelectionOwner, write_selection};
 
 fn edges(edge: ResizeEdge) -> Edges {
     Edges {
@@ -241,6 +242,13 @@ impl XwmHandler for Compositor {
     }
 
     fn send_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_type: String, fd: OwnedFd) {
+        if selection == SelectionTarget::Clipboard
+            && let Some(owner) = current_data_device_selection_userdata(&self.seat)
+            && let SelectionOwner::Shell(bytes) = &*owner
+        {
+            write_selection(bytes.clone(), fd);
+            return;
+        }
         let sent = match selection {
             SelectionTarget::Clipboard => {
                 request_data_device_client_selection(&self.seat, mime_type, fd).map_err(|error| error.to_string())
@@ -256,15 +264,24 @@ impl XwmHandler for Compositor {
 
     fn new_selection(&mut self, _xwm: XwmId, selection: SelectionTarget, mime_types: Vec<String>) {
         match selection {
-            SelectionTarget::Clipboard => set_data_device_selection(&self.display, &self.seat, mime_types, ()),
-            SelectionTarget::Primary => set_primary_selection(&self.display, &self.seat, mime_types, ()),
+            SelectionTarget::Clipboard => {
+                set_data_device_selection(&self.display, &self.seat, mime_types, SelectionOwner::X11)
+            }
+            SelectionTarget::Primary => {
+                set_primary_selection(&self.display, &self.seat, mime_types, SelectionOwner::X11)
+            }
         }
     }
 
     fn cleared_selection(&mut self, _xwm: XwmId, selection: SelectionTarget) {
+        let is_x11 = |owner: &SelectionOwner| matches!(owner, SelectionOwner::X11);
         let is_from_x11 = match selection {
-            SelectionTarget::Clipboard => current_data_device_selection_userdata(&self.seat).is_some(),
-            SelectionTarget::Primary => current_primary_selection_userdata(&self.seat).is_some(),
+            SelectionTarget::Clipboard => {
+                current_data_device_selection_userdata(&self.seat).is_some_and(|owner| is_x11(&owner))
+            }
+            SelectionTarget::Primary => {
+                current_primary_selection_userdata(&self.seat).is_some_and(|owner| is_x11(&owner))
+            }
         };
         match selection {
             SelectionTarget::Clipboard if is_from_x11 => clear_data_device_selection(&self.display, &self.seat),

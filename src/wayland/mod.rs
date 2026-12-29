@@ -1,6 +1,6 @@
 //! The Wayland protocols programs can use.
 
-mod data;
+pub(crate) mod data;
 mod idle;
 mod surfaces;
 mod xdg_shell;

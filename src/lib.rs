@@ -15,10 +15,12 @@ pub use crate::{
     backends::Display,
     compositor::{Actor, Texture},
     core::{
+        capture::Picture,
         frame::{FramePart, TITLE_BAR_HEIGHT, TitleBar, title_buttons},
         input::MouseButton,
-        keybindings::{MediaKey, ShellAction},
+        keybindings::{MediaKey, PicturePart, ShellAction},
         placement::Insets,
+        preferences::Preferences,
         shell::{KeyPress, Shell},
         state::{Compositor, StartError, Waker},
         window::{ManagedWindow, Placement, Side, WindowId},

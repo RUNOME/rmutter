@@ -110,7 +110,9 @@ impl Compositor {
     /// Returns everything on the screen, front to back.
     pub(crate) fn scene(&mut self, renderer: &mut GlesRenderer, scale: f64) -> Vec<SceneElement> {
         let mut elements = Vec::new();
-        self.add_pointer_pictures(renderer, scale, &mut elements);
+        if !self.is_taking_picture {
+            self.add_pointer_pictures(renderer, scale, &mut elements);
+        }
         let screen = self.screen().size;
         let screen = rtk::Size::new(screen.w as f32, screen.h as f32);
         if !self.shell_has_keyboard() {

@@ -35,8 +35,8 @@ use smithay::{
 use tracing::{info, warn};
 
 use super::{
-    drag::Drag, input::InputState, placement::Insets, shell::Shell, window::ManagedWindow, window::WindowId,
-    workspaces::Workspaces,
+    drag::Drag, input::InputState, placement::Insets, preferences::Preferences, shell::Shell, window::ManagedWindow,
+    window::WindowId, workspaces::Workspaces,
 };
 use crate::{
     backends::{Backend, Display as Target, native::NativeBackend, nested::NestedBackend},
@@ -120,6 +120,13 @@ pub struct Compositor {
     pub(crate) focused: Option<WindowId>,
     pub(crate) last_window_id: u64,
     pub(crate) workspaces: Workspaces,
+    pub(crate) preferences: Preferences,
+    /// Whether the scene is drawn for a picture, which shows no pointer.
+    pub(crate) is_taking_picture: bool,
+    /// The scale from the command line.
+    pub(crate) forced_scale: Option<f64>,
+    /// The scale that fits the screen.
+    pub(crate) automatic_scale: f64,
     /// None while the shell itself is running.
     shell: Option<Box<dyn Shell>>,
     pub(crate) x11: X11,
@@ -142,10 +149,20 @@ impl Compositor {
             EventLoop::try_new().map_err(|error| StartError::new("create the event loop", error))?;
         let mut state = Self::new(&event_loop, shell)?;
         match target {
-            Target::Window { scale } => NestedBackend::start(&mut state, scale)?,
-            Target::Screen { scale } => NativeBackend::start(&mut state, scale)?,
+            Target::Window { scale } => {
+                state.forced_scale = scale;
+                NestedBackend::start(&mut state)?;
+            }
+            Target::Screen { scale } => {
+                state.forced_scale = scale;
+                NativeBackend::start(&mut state)?;
+            }
         }
-        state.start_xwayland();
+        if state.with_shell(|shell, _| shell.allows_x11()).unwrap_or(true) {
+            state.start_xwayland();
+        } else {
+            state.programs_can_start();
+        }
         event_loop
             .run(None, &mut state, Compositor::after_events)
             .map_err(|error| StartError::new("keep the event loop running", error))
@@ -219,6 +236,10 @@ impl Compositor {
             focused: None,
             last_window_id: 0,
             workspaces: Workspaces::default(),
+            preferences: Preferences::default(),
+            is_taking_picture: false,
+            forced_scale: None,
+            automatic_scale: 1.0,
             insets: shell.insets(),
             shell: Some(shell),
             x11: X11::default(),

@@ -39,10 +39,13 @@ use smithay::{
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 use tracing::{error, info, warn};
 
-use super::{Backend, share_graphics};
+use super::{BACKDROP, Backend, share_graphics};
 use crate::{
     compositor::{SceneElement, cursor::CursorPictures},
-    core::state::{Compositor, StartError},
+    core::{
+        preferences::Preferences,
+        state::{Compositor, StartError},
+    },
 };
 
 type AnyError = Box<dyn std::error::Error>;
@@ -57,7 +60,6 @@ const COLOR_FORMATS: [Fourcc; 4] = [
     Fourcc::Abgr8888,
     Fourcc::Argb8888,
 ];
-const BACKDROP: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 const MILLIMETERS_PER_INCH: f64 = 25.4;
 /// Screens up to this density are shown without scaling.
 const COMFORTABLE_DPI: f64 = 120.0;
@@ -91,15 +93,14 @@ pub(crate) struct NativeBackend {
     connections: Vec<Connection>,
     screen: Option<Screen>,
     keyboards: Vec<InputDevice>,
-    /// The scale the user asked for.
-    scale: Option<f64>,
+    pointers: Vec<InputDevice>,
     /// False while another virtual terminal is shown.
     is_active: bool,
 }
 
 impl NativeBackend {
     /// Takes over the screen and the input devices of the seat this session belongs to.
-    pub fn start(state: &mut Compositor, scale: Option<f64>) -> Result<(), StartError> {
+    pub fn start(state: &mut Compositor) -> Result<(), StartError> {
         let (mut session, session_events) = LibSeatSession::new()
             .map_err(|error| StartError::new("take over the screen, which needs a login on this terminal", error))?;
         let seat = session.seat();
@@ -127,7 +128,7 @@ impl NativeBackend {
             connections: Vec::new(),
             screen: None,
             keyboards: Vec::new(),
-            scale,
+            pointers: Vec::new(),
             is_active: true,
         })));
 
@@ -298,7 +299,7 @@ impl NativeBackend {
         }
     }
 
-    fn open_screen(&mut self, state: &Compositor, index: usize) -> Result<Screen, AnyError> {
+    fn open_screen(&mut self, state: &mut Compositor, index: usize) -> Result<Screen, AnyError> {
         let Connection { connector, crtc } = &self.connections[index];
         let name = connector_name(connector);
         let drm_mode = preferred_mode(connector.modes()).ok_or("the screen has no picture sizes")?;
@@ -312,7 +313,8 @@ impl NativeBackend {
             serial_number: String::new(),
         };
         let output = Output::new(name.clone(), properties);
-        let scale = self.scale.unwrap_or_else(|| automatic_scale(mode, size_mm.0));
+        let scale = state.wanted_scale(automatic_scale(mode, size_mm.0));
+        state.automatic_scale = automatic_scale(mode, size_mm.0);
         output.set_preferred(mode);
         output.change_current_state(Some(mode), None, Some(Scale::Fractional(scale)), Some((0, 0).into()));
 
@@ -522,10 +524,11 @@ impl Compositor {
     fn device_event(&mut self, event: InputEvent<LibinputInputBackend>) {
         match event {
             InputEvent::DeviceAdded { device } => self.with_native(|state, native| {
-                native.device_added(device, state.keyboard.led_state());
+                native.device_added(device, state.keyboard.led_state(), &state.preferences);
             }),
             InputEvent::DeviceRemoved { device } => self.with_native(|_, native| {
                 native.keyboards.retain(|known| *known != device);
+                native.pointers.retain(|known| *known != device);
             }),
             other => self.process_input(other),
         }
@@ -533,11 +536,16 @@ impl Compositor {
 }
 
 impl NativeBackend {
-    fn device_added(&mut self, mut device: InputDevice, leds: LedState) {
-        if device.config_tap_finger_count() > 0
-            && let Err(error) = device.config_tap_set_enabled(true)
-        {
-            warn!(?error, "Could not turn on tapping for a touchpad");
+    pub fn set_up_pointers(&mut self, preferences: &Preferences) {
+        for pointer in &mut self.pointers {
+            preferences.apply_to(pointer);
+        }
+    }
+
+    fn device_added(&mut self, mut device: InputDevice, leds: LedState, preferences: &Preferences) {
+        if device.has_capability(DeviceCapability::Pointer) {
+            preferences.apply_to(&mut device);
+            self.pointers.push(device.clone());
         }
         if device.has_capability(DeviceCapability::Keyboard) {
             device.led_update(leds.into());

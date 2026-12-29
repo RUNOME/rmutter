@@ -21,15 +21,13 @@ use smithay::{
 };
 use tracing::{error, warn};
 
-use super::{Backend, share_graphics};
+use super::{BACKDROP, Backend, share_graphics};
 use crate::core::state::{Compositor, StartError};
 
 const REFRESH_MHZ: i32 = 60_000;
 const FRAME_TIME: Duration = Duration::from_micros(16_667);
 /// Buffer age that draws the whole window, for when the old picture is unknown.
 const REDRAW_EVERYTHING: usize = 0;
-/// Color behind the wallpaper.
-const BACKDROP: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
 
 pub(crate) struct NestedBackend {
     graphics: WinitGraphicsBackend<GlesRenderer>,
@@ -58,7 +56,7 @@ fn mode(size: Size<i32, Physical>) -> Mode {
 
 impl NestedBackend {
     /// Opens the window and makes it the screen of the desktop.
-    pub fn start(state: &mut Compositor, scale: f64) -> Result<(), StartError> {
+    pub fn start(state: &mut Compositor) -> Result<(), StartError> {
         let (mut graphics, events) =
             winit::init::<GlesRenderer>().map_err(|error| StartError::new("open a window", error))?;
         graphics.window().set_title("RNOME");
@@ -75,7 +73,7 @@ impl NestedBackend {
         output.change_current_state(
             Some(size),
             Some(Transform::Flipped180),
-            Some(Scale::Fractional(scale)),
+            Some(Scale::Fractional(state.wanted_scale(1.0))),
             Some((0, 0).into()),
         );
         output.set_preferred(size);
