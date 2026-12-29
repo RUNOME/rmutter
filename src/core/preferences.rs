@@ -1,12 +1,9 @@
 //! What the user chose for the screen, the pointer and the keyboard.
 
-use smithay::{
-    input::keyboard::XkbConfig, output::Scale, reexports::input::Device,
-    wayland::fractional_scale::with_fractional_scale,
-};
+use smithay::{input::keyboard::XkbConfig, output::Scale, reexports::input::Device};
 use tracing::{debug, warn};
 
-use super::state::Compositor;
+use super::{screens::automatic_scale_of, state::Compositor};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preferences {
@@ -88,28 +85,22 @@ impl Compositor {
         }
     }
 
-    /// Returns the scale for a screen that would choose the given one by itself.
+    /// Returns the scale for a main screen that would choose the given one by itself.
     pub(crate) fn wanted_scale(&self, automatic: f64) -> f64 {
         self.forced_scale.or(self.preferences.scale).unwrap_or(automatic)
     }
 
-    /// Draws everything in the size the user chose.
+    /// Draws the main screen in the size the user chose.
     fn update_scale(&mut self) {
         let Some(output) = self.output.clone() else {
             return;
         };
-        let scale = self.wanted_scale(self.automatic_scale);
+        let scale = self.wanted_scale(automatic_scale_of(&output));
         if output.current_scale().fractional_scale() == scale {
             return;
         }
         debug!(scale, "Changing the scale");
-        output.change_current_state(None, None, Some(Scale::Fractional(scale)), None);
-        for managed in &self.windows {
-            managed.window.with_surfaces(|_, states| {
-                with_fractional_scale(states, |fractional| fractional.set_preferred_scale(scale));
-            });
-        }
-        self.screen_changed();
+        self.change_screens(|_| output.change_current_state(None, None, Some(Scale::Fractional(scale)), None));
         self.center_pointer();
     }
 }

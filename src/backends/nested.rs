@@ -113,7 +113,7 @@ impl NestedBackend {
         state.input.needs_redraw = false;
         self.is_waiting = true;
         self.show_cursor(&state.cursor);
-        let scale = self.output.current_scale().fractional_scale();
+        let output = &self.output;
         let buffer_age = self.graphics.buffer_age().unwrap_or(REDRAW_EVERYTHING);
         let damage = &mut self.damage;
         let drawn = self
@@ -121,7 +121,7 @@ impl NestedBackend {
             .bind()
             .map_err(|error| error.to_string())
             .and_then(|(renderer, mut framebuffer)| {
-                let elements = state.scene(renderer, scale);
+                let elements = state.scene(renderer, output);
                 damage
                     .render_output(renderer, &mut framebuffer, buffer_age, &elements, BACKDROP)
                     .map(|result| result.damage.cloned())

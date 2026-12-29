@@ -1,6 +1,9 @@
 //! What a desktop shell provides to the compositor.
 
-use smithay::input::keyboard::Keysym;
+use smithay::{
+    input::keyboard::Keysym,
+    utils::{Logical, Rectangle},
+};
 
 use super::{
     capture::Picture, frame::TitleBar, input::MouseButton, keybindings::ShellAction, placement::Insets,
@@ -24,8 +27,18 @@ pub trait Shell {
     /// Returns the space at the screen edges that windows leave free.
     fn insets(&self) -> Insets;
 
-    /// Returns everything on the screen, front to back.
+    /// Returns everything on the main screen, front to back.
     fn paint(&mut self, compositor: &mut Compositor, screen: rtk::Size, scale: f32) -> Vec<Actor>;
+
+    /// Returns everything on a screen without the panel, front to back, in positions on the desktop.
+    fn paint_other_screen(
+        &mut self,
+        _compositor: &mut Compositor,
+        _area: Rectangle<i32, Logical>,
+        _scale: f32,
+    ) -> Vec<Actor> {
+        Vec::new()
+    }
 
     /// Draws the title bar of a window that has none of its own.
     fn title_bar(&mut self, title_bar: TitleBar, scale: f32) -> Texture;

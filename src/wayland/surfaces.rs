@@ -23,7 +23,7 @@ use smithay::{
         },
         dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf},
         drm_syncobj::{DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState},
-        fractional_scale::{FractionalScaleHandler, with_fractional_scale},
+        fractional_scale::FractionalScaleHandler,
         output::OutputHandler,
         pointer_constraints::PointerConstraintsHandler,
         seat::WaylandFocus,
@@ -178,13 +178,7 @@ impl DmabufHandler for Compositor {
 
 impl FractionalScaleHandler for Compositor {
     fn new_fractional_scale(&mut self, surface: WlSurface) {
-        let Some(output) = &self.output else {
-            return;
-        };
-        let scale = output.current_scale().fractional_scale();
-        with_states(&surface, |states| {
-            with_fractional_scale(states, |fractional| fractional.set_preferred_scale(scale));
-        });
+        self.suggest_scale(&surface);
     }
 }
 

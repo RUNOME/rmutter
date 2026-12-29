@@ -6,6 +6,7 @@ use smithay::{
         get_popup_toplevel_coords,
     },
     input::pointer::Focus,
+    output::Output,
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
         wayland_server::protocol::{wl_output::WlOutput, wl_seat::WlSeat},
@@ -18,6 +19,7 @@ use tracing::{debug, warn};
 use crate::{
     core::{
         drag::{DragKind, Edges},
+        screens::area_of,
         state::Compositor,
         window::{Placement, WindowId},
     },
@@ -58,7 +60,7 @@ impl Compositor {
         let Some(managed) = window else {
             return;
         };
-        let mut room = self.screen();
+        let mut room = self.screen_of(managed);
         room.loc -= managed.location + get_popup_toplevel_coords(&kind);
         popup.with_pending_state(|state| state.geometry = state.positioner.get_unconstrained_geometry(room));
     }
@@ -167,7 +169,14 @@ impl XdgShellHandler for Compositor {
         }
     }
 
-    fn fullscreen_request(&mut self, surface: ToplevelSurface, _output: Option<WlOutput>) {
+    fn fullscreen_request(&mut self, surface: ToplevelSurface, output: Option<WlOutput>) {
+        let wanted = output.as_ref().and_then(Output::from_resource);
+        if let Some((output, id)) = wanted.zip(self.toplevel_id(&surface))
+            && self.window(id).is_some_and(|managed| managed.is_mapped)
+        {
+            self.place_window_on(id, Placement::Fullscreen, area_of(&output));
+            self.tidy_workspaces();
+        }
         self.request_placement(&surface, Placement::Fullscreen);
     }
 

@@ -35,8 +35,8 @@ use smithay::{
 use tracing::{info, warn};
 
 use super::{
-    drag::Drag, input::InputState, placement::Insets, preferences::Preferences, shell::Shell, window::ManagedWindow,
-    window::WindowId, workspaces::Workspaces,
+    drag::Drag, input::InputState, placement::Insets, preferences::Preferences, screens::area_of, shell::Shell,
+    window::ManagedWindow, window::WindowId, workspaces::Workspaces,
 };
 use crate::{
     backends::{Backend, Display as Target, native::NativeBackend, nested::NestedBackend},
@@ -101,7 +101,10 @@ pub struct Compositor {
     pub(crate) signal: LoopSignal,
     socket_name: String,
     pub(crate) backend: Option<Backend>,
+    /// The main screen, which has the panel and the workspaces.
     pub(crate) output: Option<Output>,
+    /// The other screens from left to right.
+    pub(crate) other_outputs: Vec<Output>,
     pub(crate) protocols: Protocols,
     pub(crate) popups: PopupManager,
     pub(crate) seat: Seat<Compositor>,
@@ -125,8 +128,6 @@ pub struct Compositor {
     pub(crate) is_taking_picture: bool,
     /// The scale from the command line.
     pub(crate) forced_scale: Option<f64>,
-    /// The scale that fits the screen.
-    pub(crate) automatic_scale: f64,
     /// None while the shell itself is running.
     shell: Option<Box<dyn Shell>>,
     pub(crate) x11: X11,
@@ -221,6 +222,7 @@ impl Compositor {
             socket_name,
             backend: None,
             output: None,
+            other_outputs: Vec::new(),
             protocols,
             popups: PopupManager::default(),
             seat,
@@ -239,7 +241,6 @@ impl Compositor {
             preferences: Preferences::default(),
             is_taking_picture: false,
             forced_scale: None,
-            automatic_scale: 1.0,
             insets: shell.insets(),
             shell: Some(shell),
             x11: X11::default(),
@@ -302,19 +303,18 @@ impl Compositor {
         }
     }
 
-    /// Returns the whole screen in logical pixels.
+    /// Returns the main screen in logical pixels, which starts at the origin.
     pub fn screen(&self) -> Rectangle<i32, Logical> {
-        let size = self.output.as_ref().and_then(|output| {
-            let mode = output.current_mode()?;
-            let scale = output.current_scale().fractional_scale();
-            Some(mode.size.to_f64().to_logical(scale).to_i32_round())
-        });
-        Rectangle::from_size(size.unwrap_or_default())
+        self.output.as_ref().map(area_of).unwrap_or_default()
     }
 
-    /// Returns the part of the screen that maximized windows fill.
-    pub fn work_area(&self) -> Rectangle<i32, Logical> {
-        self.insets.within(self.screen())
+    /// Returns the part of a screen that maximized windows fill.
+    pub(crate) fn work_area(&self, screen: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        if screen == self.screen() {
+            self.insets.within(screen)
+        } else {
+            screen
+        }
     }
 
     pub fn workspaces(&self) -> &Workspaces {

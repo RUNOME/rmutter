@@ -18,9 +18,10 @@ use smithay::{
         },
     },
     input::pointer::{CursorImageStatus, CursorImageSurfaceData},
+    output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
     render_elements,
-    utils::{Physical, Point, Rectangle, Scale, Transform},
+    utils::{Logical, Physical, Point, Rectangle, Scale, Transform},
     wayland::compositor::with_states,
 };
 use tracing::warn;
@@ -28,6 +29,7 @@ use tracing::warn;
 use self::inset::InsetElement;
 use crate::core::{
     frame::TitleBar,
+    screens::area_of,
     state::Compositor,
     window::{Placement, WindowId},
 };
@@ -99,38 +101,62 @@ render_elements! {
 /// Sizes that differ less than this are drawn without scaling, which keeps text sharp.
 const SCALE_TOLERANCE: f64 = 0.002;
 
-fn physical(x: f32, y: f32, scale: f64) -> Point<i32, Physical> {
-    Point::from((
-        (f64::from(x) * scale).round() as i32,
-        (f64::from(y) * scale).round() as i32,
-    ))
+/// The part of the desktop that is drawn.
+#[derive(Clone, Copy)]
+struct View {
+    origin: Point<i32, Logical>,
+    scale: f64,
+}
+
+impl View {
+    /// Returns where a position on the desktop lies in the picture.
+    fn physical(self, x: f32, y: f32) -> Point<i32, Physical> {
+        let position: Point<f64, Logical> = (f64::from(x), f64::from(y)).into();
+        self.place(position)
+    }
+
+    fn place(self, position: Point<f64, Logical>) -> Point<i32, Physical> {
+        (position - self.origin.to_f64()).to_physical(self.scale).to_i32_round()
+    }
 }
 
 impl Compositor {
-    /// Returns everything on the screen, front to back.
-    pub(crate) fn scene(&mut self, renderer: &mut GlesRenderer, scale: f64) -> Vec<SceneElement> {
+    /// Returns everything on one screen, front to back.
+    pub(crate) fn scene(&mut self, renderer: &mut GlesRenderer, output: &Output) -> Vec<SceneElement> {
         let mut elements = Vec::new();
+        let area = area_of(output);
+        let scale = output.current_scale().fractional_scale();
+        let view = View {
+            origin: area.loc,
+            scale,
+        };
         if !self.is_taking_picture {
-            self.add_pointer_pictures(renderer, scale, &mut elements);
+            self.add_pointer_pictures(renderer, view, &mut elements);
         }
-        let screen = self.screen().size;
-        let screen = rtk::Size::new(screen.w as f32, screen.h as f32);
         if !self.shell_has_keyboard() {
-            self.add_x11_popups(renderer, scale, &mut elements);
+            self.add_x11_popups(renderer, view, &mut elements);
         }
+        let is_main = self.output.as_ref() == Some(output);
         let actors = self
-            .with_shell(|shell, compositor| shell.paint(compositor, screen, scale as f32))
+            .with_shell(|shell, compositor| {
+                if is_main {
+                    let size = rtk::Size::new(area.size.w as f32, area.size.h as f32);
+                    shell.paint(compositor, size, scale as f32)
+                } else {
+                    shell.paint_other_screen(compositor, area, scale as f32)
+                }
+            })
             .unwrap_or_default();
         for actor in &actors {
             match actor {
                 Actor::Texture { texture, rect, opacity } => {
-                    elements.extend(texture_element(renderer, texture, *rect, *opacity, scale));
+                    elements.extend(texture_element(renderer, texture, *rect, *opacity, view));
                 }
                 // No mistake of the shell may show a program on a locked desktop.
                 Actor::Window { .. } if self.is_locked => {}
                 Actor::Window { id, rect, opacity } => {
-                    self.add_title_bar(renderer, *id, *rect, *opacity, scale, &mut elements);
-                    self.add_window_picture(renderer, *id, *rect, *opacity, scale, &mut elements);
+                    self.add_title_bar(renderer, *id, *rect, *opacity, view, &mut elements);
+                    self.add_window_picture(renderer, *id, *rect, *opacity, view, &mut elements);
                 }
             }
         }
@@ -138,10 +164,10 @@ impl Compositor {
     }
 
     /// Adds the menus and tooltips of X11 programs.
-    fn add_x11_popups(&self, renderer: &mut GlesRenderer, scale: f64, elements: &mut Vec<SceneElement>) {
+    fn add_x11_popups(&self, renderer: &mut GlesRenderer, view: View, elements: &mut Vec<SceneElement>) {
         for popup in self.x11.popups.iter().rev() {
             if let Some(surface) = popup.wl_surface() {
-                let corner = popup.last_configure().loc.to_f64().to_physical(scale).to_i32_round();
+                let (corner, scale) = (view.place(popup.last_configure().loc.to_f64()), view.scale);
                 let parts =
                     render_elements_from_surface_tree(renderer, &surface, corner, scale, 1.0, Kind::Unspecified);
                 elements.extend(scaled_parts(parts, corner, 1.0, scale));
@@ -155,7 +181,7 @@ impl Compositor {
         id: WindowId,
         rect: Rect,
         opacity: f32,
-        scale: f64,
+        view: View,
         elements: &mut Vec<SceneElement>,
     ) {
         let Some(managed) = self.window(id).filter(|managed| managed.title_bar_height() > 0) else {
@@ -175,10 +201,10 @@ impl Compositor {
                 .hovered_frame
                 .and_then(|(window, part)| (window == id).then_some(part)),
         };
-        let texture = self.with_shell(|shell, _| shell.title_bar(title_bar, scale as f32));
+        let texture = self.with_shell(|shell, _| shell.title_bar(title_bar, view.scale as f32));
         if let Some(texture) = texture {
             let place = Rect::new(rect.x, rect.y, rect.width, height);
-            elements.extend(texture_element(renderer, &texture, place, opacity, scale));
+            elements.extend(texture_element(renderer, &texture, place, opacity, view));
         }
     }
 
@@ -188,7 +214,7 @@ impl Compositor {
         id: WindowId,
         rect: Rect,
         opacity: f32,
-        scale: f64,
+        view: View,
         elements: &mut Vec<SceneElement>,
     ) {
         let Some(managed) = self.window(id) else {
@@ -198,7 +224,8 @@ impl Compositor {
         let frame = managed.frame();
         let shrink = rect.width / frame.size.w.max(1) as f32;
         let title_bar_height = managed.title_bar_height() as f32 * shrink;
-        let corner = physical(rect.x, rect.y + title_bar_height, scale);
+        let corner = view.physical(rect.x, rect.y + title_bar_height);
+        let scale = view.scale;
         let margin: Point<i32, Physical> = geometry.loc.to_f64().to_physical(scale).to_i32_round();
         let factor = f64::from(rect.width) / f64::from(geometry.size.w.max(1));
         let output_scale = Scale::from(scale);
@@ -223,11 +250,12 @@ impl Compositor {
         elements.extend(scaled_parts(parts, corner, factor, scale));
     }
 
-    fn add_pointer_pictures(&mut self, renderer: &mut GlesRenderer, scale: f64, elements: &mut Vec<SceneElement>) {
+    fn add_pointer_pictures(&mut self, renderer: &mut GlesRenderer, view: View, elements: &mut Vec<SceneElement>) {
         let position = self.pointer.current_location();
+        let scale = view.scale;
         if let (CursorImageStatus::Named(icon), Some(pictures)) = (&self.cursor, &mut self.cursor_pictures) {
             let picture = pictures.picture(*icon, scale);
-            let corner: Point<i32, Physical> = position.to_physical(scale).to_i32_round() - picture.hotspot;
+            let corner: Point<i32, Physical> = view.place(position) - picture.hotspot;
             let element = MemoryRenderBufferRenderElement::from_buffer(
                 renderer,
                 corner.to_f64(),
@@ -242,8 +270,8 @@ impl Compositor {
                 Err(error) => warn!(%error, "Could not draw the pointer"),
             }
         }
-        let mut add = |surface: &WlSurface, hotspot: Point<i32, smithay::utils::Logical>, kind: Kind| {
-            let corner = (position - hotspot.to_f64()).to_physical(scale).to_i32_round();
+        let mut add = |surface: &WlSurface, hotspot: Point<i32, Logical>, kind: Kind| {
+            let corner = view.place(position - hotspot.to_f64());
             let parts: Vec<SceneElement> =
                 render_elements_from_surface_tree(renderer, surface, corner, scale, 1.0, kind);
             elements.extend(parts);
@@ -284,7 +312,7 @@ fn texture_element(
     texture: &Texture,
     rect: Rect,
     opacity: f32,
-    scale: f64,
+    view: View,
 ) -> Option<SceneElement> {
     if rect.width < 1.0 || rect.height < 1.0 || opacity <= 0.0 {
         return None;
@@ -293,7 +321,7 @@ fn texture_element(
     let size = (rect.width.round() as i32, rect.height.round() as i32);
     MemoryRenderBufferRenderElement::from_buffer(
         renderer,
-        physical(rect.x, rect.y, scale).to_f64(),
+        view.physical(rect.x, rect.y).to_f64(),
         &texture.buffer,
         Some(opacity),
         Some(source),

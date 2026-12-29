@@ -8,6 +8,7 @@ pub mod keybindings;
 mod lock;
 pub mod placement;
 pub mod preferences;
+pub(crate) mod screens;
 pub mod shell;
 pub mod state;
 pub mod window;

@@ -15,7 +15,7 @@ use smithay::{
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
         },
         egl::{EGLContext, EGLDevice, EGLDisplay, context::ContextPriority},
-        input::InputEvent,
+        input::{InputEvent, InputTime},
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::gles::GlesRenderer,
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
@@ -44,6 +44,7 @@ use crate::{
     compositor::{SceneElement, cursor::CursorPictures},
     core::{
         preferences::Preferences,
+        screens::{automatic_scale_of, remember_automatic_scale},
         state::{Compositor, StartError},
     },
 };
@@ -66,6 +67,8 @@ const COMFORTABLE_DPI: f64 = 120.0;
 const SCALE_STEP: f64 = 0.25;
 const MAX_AUTOMATIC_SCALE: f64 = 3.0;
 const MILLIHERTZ_PER_HERTZ: f64 = 1000.0;
+/// How connectors of built-in screens are named.
+const BUILT_IN_SCREENS: [&str; 3] = ["eDP", "LVDS", "DSI"];
 const DEFAULT_REFRESH_MHZ: i32 = 60_000;
 
 /// A screen that is plugged in, whether or not the desktop is on it.
@@ -74,7 +77,7 @@ struct Connection {
     crtc: crtc::Handle,
 }
 
-/// The screen the desktop is on.
+/// A screen that shows a part of the desktop.
 struct Screen {
     crtc: crtc::Handle,
     output: Output,
@@ -82,6 +85,8 @@ struct Screen {
     drm_output: DrmOutput<Allocator, Exporter, (), DrmDeviceFd>,
     /// Set from drawing a frame until the screen shows it.
     is_waiting: bool,
+    /// Whether something changed since the last frame.
+    needs_frame: bool,
 }
 
 pub(crate) struct NativeBackend {
@@ -91,7 +96,7 @@ pub(crate) struct NativeBackend {
     manager: ScreenManager,
     scanner: DrmScanner,
     connections: Vec<Connection>,
-    screen: Option<Screen>,
+    screens: Vec<Screen>,
     keyboards: Vec<InputDevice>,
     pointers: Vec<InputDevice>,
     /// False while another virtual terminal is shown.
@@ -126,7 +131,7 @@ impl NativeBackend {
             manager: graphics.manager,
             scanner: DrmScanner::new(),
             connections: Vec::new(),
-            screen: None,
+            screens: Vec::new(),
             keyboards: Vec::new(),
             pointers: Vec::new(),
             is_active: true,
@@ -191,7 +196,7 @@ impl NativeBackend {
         if let Err(error) = self.manager.lock().activate(false) {
             error!(%error, "Could not use the screen again");
         }
-        if let Some(screen) = &mut self.screen {
+        for screen in &mut self.screens {
             // The frame that was on its way when the session paused never arrives.
             screen.is_waiting = false;
         }
@@ -200,35 +205,42 @@ impl NativeBackend {
         state.queue_redraw();
     }
 
-    /// Draws a frame when something changed and the screen shows the last one.
+    /// Draws a frame on every screen that shows the last one, when something changed.
     pub fn draw(&mut self, state: &mut Compositor) {
-        let Some(screen) = &mut self.screen else {
-            return;
-        };
-        if !self.is_active || screen.is_waiting || !state.input.needs_redraw {
+        if !self.is_active {
             return;
         }
-        state.input.needs_redraw = false;
-        screen.is_waiting = true;
-        let has_new_frame = draw_frame(state, screen, &mut self.renderer).unwrap_or_else(|error| {
-            warn!(%error, "Could not draw a frame, trying again");
-            screen.drm_output.reset_buffers();
-            state.queue_redraw();
-            false
-        });
-        if !has_new_frame {
-            // Without a frame the screen reports nothing, so a timer sets the pace.
-            wait_one_frame(state, screen);
+        if std::mem::take(&mut state.input.needs_redraw) {
+            self.screens.iter_mut().for_each(|screen| screen.needs_frame = true);
         }
-        state.send_frames(&screen.output);
+        let ready = |screen: &&mut Screen| screen.needs_frame && !screen.is_waiting;
+        for screen in self.screens.iter_mut().filter(ready) {
+            screen.needs_frame = false;
+            screen.is_waiting = true;
+            let has_new_frame = draw_frame(state, screen, &mut self.renderer).unwrap_or_else(|error| {
+                warn!(%error, "Could not draw a frame, trying again");
+                screen.drm_output.reset_buffers();
+                screen.needs_frame = true;
+                false
+            });
+            if !has_new_frame {
+                // Without a frame the screen reports nothing, so a timer sets the pace.
+                wait_one_frame(state, screen);
+            }
+            state.send_frames(&screen.output);
+        }
         if state.is_shell_animating() {
             state.queue_redraw();
         }
     }
 
-    /// Records that the screen shows its last frame.
+    fn screen_on(&mut self, crtc: crtc::Handle) -> Option<&mut Screen> {
+        self.screens.iter_mut().find(|screen| screen.crtc == crtc)
+    }
+
+    /// Records that a screen shows its last frame.
     fn frame_shown(&mut self, crtc: crtc::Handle) {
-        let Some(screen) = self.screen.as_mut().filter(|screen| screen.crtc == crtc) else {
+        let Some(screen) = self.screen_on(crtc) else {
             return;
         };
         screen.is_waiting = false;
@@ -237,7 +249,7 @@ impl NativeBackend {
         }
     }
 
-    /// Looks for screens that were connected or disconnected and keeps the desktop on one of them.
+    /// Looks for screens that were connected or disconnected and spreads the desktop over them.
     fn find_screens(&mut self, state: &mut Compositor) {
         match self.scanner.scan_connectors(self.manager.device()) {
             Ok(events) => {
@@ -247,28 +259,62 @@ impl NativeBackend {
             }
             Err(error) => warn!(%error, "Could not look for screens"),
         }
-        let is_connected = |screen: &Screen| self.connections.iter().any(|known| known.crtc == screen.crtc);
-        if self.screen.as_ref().is_some_and(is_connected) {
-            return;
-        }
-        if let Some(screen) = self.screen.take() {
+        let connections = &self.connections;
+        let is_gone = |screen: &mut Screen| {
+            !connections
+                .iter()
+                .any(|known| known.crtc == screen.crtc && connector_name(&known.connector) == screen.output.name())
+        };
+        let gone: Vec<Screen> = self.screens.extract_if(.., is_gone).collect();
+        let had_screens = !self.screens.is_empty();
+        let mut has_changed = !gone.is_empty();
+        for screen in gone {
             info!(name = screen.output.name(), "Screen disconnected");
             state.display.remove_global::<Compositor>(screen.global);
         }
         for index in 0..self.connections.len() {
+            let crtc = self.connections[index].crtc;
+            if self.screens.iter().any(|screen| screen.crtc == crtc) {
+                continue;
+            }
             match self.open_screen(state, index) {
                 Ok(screen) => {
-                    // The output stays known after its screen is gone, so windows keep their places.
-                    state.output = Some(screen.output.clone());
-                    self.screen = Some(screen);
-                    state.screen_changed();
-                    state.center_pointer();
-                    return;
+                    self.screens.push(screen);
+                    has_changed = true;
                 }
                 Err(error) => error!(%error, "Could not use a screen"),
             }
         }
-        warn!("No screen is connected");
+        if self.screens.is_empty() {
+            // The main output stays known after its screen is gone, so windows keep their places.
+            warn!("No screen is connected");
+        } else if has_changed {
+            self.spread_desktop(state);
+            if !had_screens {
+                state.center_pointer();
+            }
+        }
+    }
+
+    /// Makes the built-in screen the main one, or else the one that was connected first.
+    fn spread_desktop(&self, state: &mut Compositor) {
+        let is_built_in = |screen: &&Screen| {
+            let name = screen.output.name();
+            BUILT_IN_SCREENS.iter().any(|kind| name.starts_with(kind))
+        };
+        let Some(main) = self.screens.iter().find(is_built_in).or(self.screens.first()) else {
+            return;
+        };
+        let others = self.screens.iter().filter(|screen| screen.crtc != main.crtc);
+        let others = others.map(|screen| screen.output.clone()).collect();
+        let main_scale = Scale::Fractional(state.wanted_scale(automatic_scale_of(&main.output)));
+        state.change_screens(|state| {
+            main.output.change_current_state(None, None, Some(main_scale), None);
+            state.output = Some(main.output.clone());
+            state.other_outputs = others;
+        });
+        let position = state.on_screen(state.pointer.current_location());
+        state.pointer_moved(position, InputTime::now());
     }
 
     fn connection_changed(&mut self, event: DrmScanEvent) {
@@ -313,8 +359,9 @@ impl NativeBackend {
             serial_number: String::new(),
         };
         let output = Output::new(name.clone(), properties);
-        let scale = state.wanted_scale(automatic_scale(mode, size_mm.0));
-        state.automatic_scale = automatic_scale(mode, size_mm.0);
+        let scale = automatic_scale(mode, size_mm.0);
+        remember_automatic_scale(&output, scale);
+        let scale = state.forced_scale.unwrap_or(scale);
         output.set_preferred(mode);
         output.change_current_state(Some(mode), None, Some(Scale::Fractional(scale)), Some((0, 0).into()));
 
@@ -351,6 +398,7 @@ impl NativeBackend {
             global,
             drm_output,
             is_waiting: false,
+            needs_frame: true,
         })
     }
 }
@@ -421,8 +469,7 @@ fn prepare_card(session: &mut LibSeatSession, path: &Path) -> Result<Graphics, A
 
 /// Draws the desktop and returns whether the screen has something new to show.
 fn draw_frame(state: &mut Compositor, screen: &mut Screen, renderer: &mut GlesRenderer) -> Result<bool, AnyError> {
-    let scale = screen.output.current_scale().fractional_scale();
-    let elements = state.scene(renderer, scale);
+    let elements = state.scene(renderer, &screen.output);
     // Overlay planes stay unused because a window can be on the screen twice in the overview.
     let flags = FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
     let frame = screen
@@ -447,11 +494,12 @@ fn wait_one_frame(state: &Compositor, screen: &mut Screen) {
         .current_mode()
         .map_or(DEFAULT_REFRESH_MHZ, |mode| mode.refresh.max(1));
     let frame_time = Duration::from_secs_f64(MILLIHERTZ_PER_HERTZ / f64::from(refresh_mhz));
+    let crtc = screen.crtc;
     let timer = state
         .handle
-        .insert_source(Timer::from_duration(frame_time), |_, (), state| {
+        .insert_source(Timer::from_duration(frame_time), move |_, (), state| {
             if let Some(Backend::Native(native)) = &mut state.backend
-                && let Some(screen) = &mut native.screen
+                && let Some(screen) = native.screen_on(crtc)
             {
                 screen.is_waiting = false;
             }

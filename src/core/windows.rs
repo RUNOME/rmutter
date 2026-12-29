@@ -48,14 +48,15 @@ impl Compositor {
             .collect()
     }
 
-    /// Returns whether a window covers the whole screen on the workspace in view.
+    /// Returns whether a window covers the whole main screen on the workspace in view.
     pub fn has_fullscreen_window(&self) -> bool {
         self.visible_windows()
-            .next_back()
+            .rfind(|managed| self.is_on_main_screen(managed))
             .is_some_and(|managed| managed.placement == Placement::Fullscreen)
     }
 
     pub(crate) fn visible_windows(&self) -> impl DoubleEndedIterator<Item = &ManagedWindow> {
+        // Windows on other screens follow the active workspace, so the number decides for them too.
         let active = self.workspaces.active();
         self.windows()
             .filter(move |managed| managed.workspace == active && !managed.is_minimized)
@@ -106,10 +107,15 @@ impl Compositor {
 
     /// Answers the first message of a new window, before it has drawn anything.
     pub(crate) fn send_first_configure(&mut self, id: WindowId) {
-        let bounds = self.work_area().size;
+        let screen = self.screen_with_pointer();
+        let work_area = self.work_area(screen);
+        let bounds = work_area.size;
         let area = self
             .window(id)
-            .and_then(|managed| placed_area(managed.placement, self.work_area(), self.screen()));
+            .and_then(|managed| placed_area(managed.placement, work_area, screen));
+        if let Some(managed) = self.window_mut(id) {
+            managed.location = screen.loc;
+        }
         let Some(toplevel) = self.window(id).and_then(|managed| managed.window.toplevel()) else {
             return;
         };
@@ -122,12 +128,17 @@ impl Compositor {
 
     /// Shows a window that drew its first picture.
     pub(crate) fn map_window(&mut self, id: WindowId) {
-        let work_area = self.work_area();
+        let parent = self.x11_parent(id);
+        let is_placed = |managed: &&ManagedWindow| managed.placement != Placement::Floating;
+        // A window that fills a screen already has the size of the one it was asked to open on.
+        let screen = match parent.or_else(|| self.window(id).filter(is_placed)) {
+            Some(managed) => self.screen_of(managed),
+            None => self.screen_with_pointer(),
+        };
+        let work_area = self.work_area(screen);
+        let parent = parent.map(ManagedWindow::frame);
         let taken: Vec<_> = self.visible_windows().map(|managed| managed.location).collect();
         let active = self.workspaces.active();
-        let output = self.output.clone();
-        let screen = self.screen();
-        let parent = self.x11_parent(id).map(ManagedWindow::frame);
         let Some(managed) = self.window_mut(id) else {
             return;
         };
@@ -147,10 +158,8 @@ impl Compositor {
             let area = placed_area(managed.placement, work_area, screen);
             managed.location = area.map_or(position, |area| area.loc);
         }
-        if let Some(output) = &output {
-            managed.window.output_enter(output, Rectangle::from_size(size));
-        }
         managed.tell_x11_place();
+        self.tell_windows_their_screens();
         if is_floating && can_resize && opens_maximized(size, work_area) {
             self.place_window(id, Placement::Maximized);
             if let Some(managed) = self.window_mut(id) {
@@ -214,11 +223,24 @@ impl Compositor {
         self.queue_redraw();
     }
 
-    fn tidy_workspaces(&mut self) {
-        let occupied: Vec<usize> = self.windows().map(|managed| managed.workspace).collect();
+    pub(crate) fn tidy_workspaces(&mut self) {
+        let on_other_screens: Vec<WindowId> = self
+            .windows()
+            .filter(|managed| !self.is_on_main_screen(managed))
+            .map(ManagedWindow::id)
+            .collect();
+        let on_main_screen = |managed: &&ManagedWindow| !on_other_screens.contains(&managed.id);
+        let occupied: Vec<usize> = self
+            .windows()
+            .filter(on_main_screen)
+            .map(|managed| managed.workspace)
+            .collect();
         let new_numbers = self.workspaces.tidy(&occupied);
+        let active = self.workspaces.active();
         for managed in &mut self.windows {
-            if let Some(number) = new_numbers.get(managed.workspace) {
+            if on_other_screens.contains(&managed.id) {
+                managed.workspace = active;
+            } else if let Some(number) = new_numbers.get(managed.workspace) {
                 managed.workspace = *number;
             }
         }
@@ -311,7 +333,14 @@ impl Compositor {
 
     /// Lets a window fill an area, or go back to its own size.
     pub fn place_window(&mut self, id: WindowId, placement: Placement) {
-        let (work_area, screen) = (self.work_area(), self.screen());
+        if let Some(managed) = self.window(id) {
+            self.place_window_on(id, placement, self.screen_of(managed));
+        }
+    }
+
+    /// Lets a window fill an area of a screen, or go back to its own size on it.
+    pub(crate) fn place_window_on(&mut self, id: WindowId, placement: Placement, screen: Rectangle<i32, Logical>) {
+        let work_area = self.work_area(screen);
         let Some(managed) = self.window_mut(id) else {
             return;
         };
@@ -338,6 +367,7 @@ impl Compositor {
             managed.restore = None;
         }
         apply_placement(managed, area.map(|area| area.size));
+        self.tell_windows_their_screens();
         self.refresh_pointer();
         self.queue_redraw();
     }
@@ -353,8 +383,9 @@ impl Compositor {
 
     /// Fits windows again after the screen changed its size.
     pub(crate) fn screen_changed(&mut self) {
-        let (work_area, screen) = (self.work_area(), self.screen());
-        for managed in &mut self.windows {
+        let screens: Vec<_> = self.windows.iter().map(|managed| self.screen_of(managed)).collect();
+        let work_areas: Vec<_> = screens.iter().map(|screen| self.work_area(*screen)).collect();
+        for (managed, (screen, work_area)) in self.windows.iter_mut().zip(screens.into_iter().zip(work_areas)) {
             if let Some(area) = placed_area(managed.placement, work_area, screen) {
                 managed.location = area.loc;
                 apply_placement(managed, Some(area.size));
@@ -362,6 +393,8 @@ impl Compositor {
                 managed.location = kept_inside(managed.frame(), work_area);
             }
         }
+        self.tidy_workspaces();
+        self.tell_windows_their_screens();
         self.update_x11_scale();
         self.queue_redraw();
     }

@@ -297,15 +297,7 @@ impl Compositor {
         self.queue_redraw();
     }
 
-    /// Returns the closest position on the screen.
-    fn on_screen(&self, position: Point<f64, Logical>) -> Point<f64, Logical> {
-        const LAST_PIXEL: f64 = 1.0;
-        let size = self.screen().size.to_f64();
-        let limited = |value: f64, length: f64| value.clamp(0.0, (length - LAST_PIXEL).max(0.0));
-        (limited(position.x, size.w), limited(position.y, size.h)).into()
-    }
-
-    /// Puts the pointer in the middle of a screen that just appeared.
+    /// Puts the pointer in the middle of the main screen.
     pub(crate) fn center_pointer(&mut self) {
         let size = self.screen().size.to_f64();
         self.pointer_moved((size.w / 2.0, size.h / 2.0).into(), InputTime::now());
@@ -535,7 +527,7 @@ impl Compositor {
     }
 
     fn move_dragged(&mut self, drag: Drag, position: Point<f64, Logical>, moved: Point<f64, Logical>) {
-        let work_area = self.work_area();
+        let work_area = self.work_area(self.screen_at(position));
         let Some(managed) = self.window(drag.window) else {
             return;
         };
@@ -622,8 +614,11 @@ impl Compositor {
             if let Some(managed) = self.window_mut(drag.window) {
                 managed.location = drag.frame_start.loc;
             }
-            self.place_window(drag.window, placement);
+            self.place_window_on(drag.window, placement, self.screen_with_pointer());
         }
+        // The window may have come from another screen.
+        self.tidy_workspaces();
+        self.tell_windows_their_screens();
         if let Some(toplevel) = self.window(drag.window).and_then(|managed| managed.window.toplevel()) {
             toplevel.with_pending_state(|state| state.states.unset(ToplevelFlag::Resizing));
             toplevel.send_pending_configure();
@@ -633,7 +628,8 @@ impl Compositor {
     /// Returns the area a dragged window would fill if it were dropped now.
     pub fn snap_preview(&self) -> Option<Rectangle<i32, Logical>> {
         self.drag?;
-        placed_area(self.input.snap?, self.work_area(), self.screen())
+        let screen = self.screen_with_pointer();
+        placed_area(self.input.snap?, self.work_area(screen), screen)
     }
 
     fn scrolled<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {

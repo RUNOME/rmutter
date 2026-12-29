@@ -18,7 +18,7 @@ use smithay::{
 };
 
 use self::{native::NativeBackend, nested::NestedBackend};
-use crate::core::state::Compositor;
+use crate::core::{state::Compositor, window::ManagedWindow};
 
 /// The color behind everything.
 pub(crate) const BACKDROP: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
@@ -67,13 +67,18 @@ fn share_graphics(state: &mut Compositor, renderer: &GlesRenderer, node: Option<
 }
 
 impl Compositor {
-    /// Tells programs that they may draw again.
+    /// Tells the programs on a screen that they may draw again.
     fn send_frames(&self, output: &Output) {
         let time = self.start_time.elapsed();
-        for managed in self.windows() {
+        let is_here = |managed: &&ManagedWindow| self.output_of(managed) == Some(output);
+        for managed in self.windows().filter(is_here) {
             managed
                 .window
                 .send_frame(output, time, Some(Duration::ZERO), |_, _| Some(output.clone()));
+        }
+        // The pointer and what follows it draw at the pace of the screen they are on.
+        if self.output_at(self.pointer.current_location()) != Some(output) {
+            return;
         }
         let cursor = match &self.cursor {
             CursorImageStatus::Surface(surface) => Some(surface),
