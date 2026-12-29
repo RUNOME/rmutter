@@ -8,7 +8,7 @@ use smithay::{
         dnd::{DnDGrab, DndGrabHandler, DndTarget, GrabType, Source},
         pointer::Focus,
     },
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    reexports::wayland_server::protocol::{wl_data_device_manager::DndAction, wl_surface::WlSurface},
     utils::{Logical, Point, Serial},
     wayland::{
         selection::{
@@ -83,6 +83,20 @@ impl Compositor {
 impl DataDeviceHandler for Compositor {
     fn data_device_state(&mut self) -> &mut DataDeviceState {
         &mut self.protocols.data_device
+    }
+
+    /// Lets the Ctrl and Shift keys decide whether dragged things are copied or moved.
+    fn action_choice(&mut self, available: DndAction, preferred: DndAction) -> DndAction {
+        let keys = self.keyboard.modifier_state();
+        let wanted = match (keys.ctrl, keys.shift) {
+            (true, _) => DndAction::Copy,
+            (false, true) => DndAction::Move,
+            (false, false) => preferred,
+        };
+        [wanted, preferred, DndAction::Copy, DndAction::Move]
+            .into_iter()
+            .find(|action| !action.is_empty() && available.contains(*action))
+            .unwrap_or(DndAction::empty())
     }
 }
 
