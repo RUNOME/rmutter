@@ -22,6 +22,7 @@ pub use crate::{
         keybindings::{MediaKey, PicturePart, ShellAction},
         placement::Insets,
         preferences::Preferences,
+        sharing::{Frame, FrameSink, ScreenInfo, ShareId, ShareSource},
         shell::{KeyPress, Shell},
         state::{Compositor, StartError, Waker},
         window::{ManagedWindow, Placement, Side, WindowId},

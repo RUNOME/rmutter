@@ -122,7 +122,12 @@ impl View {
 
 impl Compositor {
     /// Returns everything on one screen, front to back.
-    pub(crate) fn scene(&mut self, renderer: &mut GlesRenderer, output: &Output) -> Vec<SceneElement> {
+    pub(crate) fn scene(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        shows_pointer: bool,
+    ) -> Vec<SceneElement> {
         let mut elements = Vec::new();
         let area = area_of(output);
         let scale = output.current_scale().fractional_scale();
@@ -130,7 +135,7 @@ impl Compositor {
             origin: area.loc,
             scale,
         };
-        if !self.is_taking_picture {
+        if shows_pointer {
             self.add_pointer_pictures(renderer, view, &mut elements);
         }
         if !self.shell_has_keyboard() {
@@ -165,6 +170,34 @@ impl Compositor {
                 }
             }
         }
+        elements
+    }
+
+    /// Returns a window with its frame and nothing behind it, front to back.
+    pub(crate) fn window_scene(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        (id, frame): (WindowId, Rectangle<i32, Logical>),
+        scale: f64,
+        shows_pointer: bool,
+    ) -> Vec<SceneElement> {
+        let mut elements = Vec::new();
+        let view = View {
+            origin: frame.loc,
+            scale,
+        };
+        if shows_pointer {
+            self.add_pointer_pictures(renderer, view, &mut elements);
+        }
+        let place = frame.to_f64();
+        let rect = Rect::new(
+            place.loc.x as f32,
+            place.loc.y as f32,
+            place.size.w as f32,
+            place.size.h as f32,
+        );
+        self.add_title_bar(renderer, id, rect, 1.0, view, &mut elements);
+        self.add_window_picture(renderer, id, rect, 1.0, view, &mut elements);
         elements
     }
 

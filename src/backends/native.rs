@@ -530,7 +530,7 @@ fn prepare_card(session: &mut LibSeatSession, path: &Path) -> Result<Graphics, A
 
 /// Draws the desktop and returns whether the screen has something new to show.
 fn draw_frame(state: &mut Compositor, screen: &mut Screen, renderer: &mut GlesRenderer) -> Result<bool, AnyError> {
-    let elements = state.scene(renderer, &screen.output);
+    let elements = state.scene(renderer, &screen.output, true);
     // Overlay planes stay unused because a window can be on the screen twice in the overview.
     let flags = FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
     let frame = screen

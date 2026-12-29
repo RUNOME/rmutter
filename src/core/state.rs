@@ -35,8 +35,8 @@ use smithay::{
 use tracing::{info, warn};
 
 use super::{
-    drag::Drag, input::InputState, placement::Insets, preferences::Preferences, screens::area_of, shell::Shell,
-    window::ManagedWindow, window::WindowId, workspaces::Workspaces,
+    drag::Drag, input::InputState, placement::Insets, preferences::Preferences, screens::area_of, sharing::Sharing,
+    shell::Shell, window::ManagedWindow, window::WindowId, workspaces::Workspaces,
 };
 use crate::{
     backends::{Backend, Display as Target, native::NativeBackend, nested::NestedBackend},
@@ -126,8 +126,7 @@ pub struct Compositor {
     pub(crate) last_window_id: u64,
     pub(crate) workspaces: Workspaces,
     pub(crate) preferences: Preferences,
-    /// Whether the scene is drawn for a picture, which shows no pointer.
-    pub(crate) is_taking_picture: bool,
+    pub(crate) sharing: Sharing,
     /// The scale from the command line.
     pub(crate) forced_scale: Option<f64>,
     /// None while the shell itself is running.
@@ -243,7 +242,7 @@ impl Compositor {
             last_window_id: 0,
             workspaces: Workspaces::default(),
             preferences: Preferences::default(),
-            is_taking_picture: false,
+            sharing: Sharing::default(),
             forced_scale: None,
             insets: shell.insets(),
             shell: Some(shell),
@@ -280,6 +279,7 @@ impl Compositor {
         self.popups.cleanup();
         if let Some(mut backend) = self.backend.take() {
             backend.draw(self);
+            self.draw_shares(&mut backend);
             self.backend = Some(backend);
         }
         if let Err(error) = self.display.flush_clients() {
@@ -290,6 +290,7 @@ impl Compositor {
     /// Draws the screen again soon.
     pub fn queue_redraw(&mut self) {
         self.input.needs_redraw = true;
+        self.sharing.desktop_changed();
     }
 
     /// Draws the screen again after a while, replacing the last request.

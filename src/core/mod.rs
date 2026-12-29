@@ -13,6 +13,7 @@ pub mod placement;
 mod pointer_hold;
 pub mod preferences;
 pub(crate) mod screens;
+pub mod sharing;
 pub mod shell;
 pub mod state;
 mod touch;
