@@ -18,6 +18,8 @@ pub enum ShellAction {
     },
     /// The modifier of the window switcher was let go.
     FinishSwitch,
+    /// The user wants to lock the desktop.
+    Lock,
     /// Another workspace came into view.
     WorkspaceChanged,
 }
@@ -83,6 +85,7 @@ fn super_shortcut(modifiers: &ModifiersState, key: Keysym) -> Option<Shortcut> {
     Some(match key {
         Keysym::a => Shortcut::Shell(ShellAction::ToggleAppGrid),
         Keysym::h => Shortcut::Minimize,
+        Keysym::l => Shortcut::Shell(ShellAction::Lock),
         Keysym::Up => Shortcut::Place(Placement::Maximized),
         Keysym::Down => Shortcut::Restore,
         Keysym::Left => Shortcut::Place(Placement::Tiled(Side::Left)),

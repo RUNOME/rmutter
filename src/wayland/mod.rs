@@ -1,6 +1,7 @@
 //! The Wayland protocols programs can use.
 
 mod data;
+mod idle;
 mod surfaces;
 mod xdg_shell;
 
@@ -13,6 +14,7 @@ use smithay::{
         dmabuf::DmabufState,
         drm_syncobj::DrmSyncobjState,
         fractional_scale::FractionalScaleManagerState,
+        idle_inhibit::IdleInhibitManagerState,
         output::OutputManagerState,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
         shell::xdg::XdgShellState,
@@ -44,6 +46,7 @@ impl Protocols {
     pub fn new(display: &DisplayHandle) -> Self {
         CursorShapeManagerState::new::<Compositor>(display);
         FractionalScaleManagerState::new::<Compositor>(display);
+        IdleInhibitManagerState::new::<Compositor>(display);
         OutputManagerState::new_with_xdg_output::<Compositor>(display);
         SinglePixelBufferState::new::<Compositor>(display);
         ViewporterState::new::<Compositor>(display);

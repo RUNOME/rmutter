@@ -4,6 +4,7 @@ pub mod drag;
 pub mod frame;
 pub mod input;
 pub mod keybindings;
+mod lock;
 pub mod placement;
 pub mod shell;
 pub mod state;

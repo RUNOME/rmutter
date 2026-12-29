@@ -123,6 +123,9 @@ pub struct Compositor {
     /// None while the shell itself is running.
     shell: Option<Box<dyn Shell>>,
     pub(crate) x11: X11,
+    pub(crate) is_locked: bool,
+    /// Surfaces that ask to keep the screen on.
+    pub(crate) idle_inhibitors: Vec<WlSurface>,
     /// Set once the shell knows that programs can start.
     is_ready: bool,
     waker: Waker,
@@ -219,6 +222,8 @@ impl Compositor {
             insets: shell.insets(),
             shell: Some(shell),
             x11: X11::default(),
+            is_locked: false,
+            idle_inhibitors: Vec::new(),
             is_ready: false,
             waker,
             children: Vec::new(),
@@ -237,7 +242,7 @@ impl Compositor {
     }
 
     pub(crate) fn shell_has_keyboard(&self) -> bool {
-        self.shell.as_ref().is_some_and(|shell| shell.has_keyboard())
+        self.is_locked || self.shell.as_ref().is_some_and(|shell| shell.has_keyboard())
     }
 
     pub(crate) fn is_shell_animating(&self) -> bool {

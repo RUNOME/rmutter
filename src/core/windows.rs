@@ -70,6 +70,9 @@ impl Compositor {
 
     /// Returns what is in front at a position, apart from the shell.
     pub(crate) fn hit_at(&self, position: Point<f64, Logical>) -> Option<Hit> {
+        if self.is_locked {
+            return None;
+        }
         let popup = self.x11.popups.iter().rev().find_map(|popup| {
             let origin = popup.last_configure().loc;
             let found = popup.surface_under(position, origin, WindowSurfaceType::ALL);
@@ -250,6 +253,11 @@ impl Compositor {
         self.set_focus(next);
     }
 
+    /// Gives the keyboard back to the window in use.
+    pub(crate) fn focus_again(&mut self) {
+        self.set_focus(self.focused);
+    }
+
     fn set_focus(&mut self, id: Option<WindowId>) {
         self.focused = id;
         if let Some(id) = id {
@@ -265,7 +273,9 @@ impl Compositor {
             }
         }
         self.match_x11_stacking();
+        // A locked desktop remembers the window but gives it no keys.
         let focus = id
+            .filter(|_| !self.is_locked)
             .and_then(|id| self.window(id))
             .and_then(ManagedWindow::keyboard_focus);
         let keyboard = self.keyboard.clone();

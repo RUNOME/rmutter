@@ -124,6 +124,8 @@ impl Compositor {
                 Actor::Texture { texture, rect, opacity } => {
                     elements.extend(texture_element(renderer, texture, *rect, *opacity, scale));
                 }
+                // No mistake of the shell may show a program on a locked desktop.
+                Actor::Window { .. } if self.is_locked => {}
                 Actor::Window { id, rect, opacity } => {
                     self.add_title_bar(renderer, *id, *rect, *opacity, scale, &mut elements);
                     self.add_window_picture(renderer, *id, *rect, *opacity, scale, &mut elements);

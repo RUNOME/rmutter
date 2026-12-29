@@ -23,6 +23,7 @@ use super::{
     drag::{Drag, DragKind, Edges, anchored_location, resized},
     frame::FramePart,
     keybindings::{ShellAction, Shortcut, shortcut},
+    lock::works_locked,
     placement::{placed_area, snap_target},
     shell::KeyPress,
     state::Compositor,
@@ -61,8 +62,9 @@ impl MouseButton {
     }
 }
 
-#[derive(Default)]
 pub(crate) struct InputState {
+    /// When the user last did something.
+    pub last_used: Instant,
     pub needs_redraw: bool,
     /// Keys the desktop used, so programs do not see them released.
     used_keys: HashSet<Keycode>,
@@ -79,6 +81,23 @@ pub(crate) struct InputState {
     title_click: Option<(WindowId, Instant)>,
     /// Where a window lands if it is dropped now.
     pub snap: Option<Placement>,
+}
+
+impl Default for InputState {
+    fn default() -> Self {
+        Self {
+            last_used: Instant::now(),
+            needs_redraw: false,
+            used_keys: HashSet::new(),
+            used_buttons: HashSet::new(),
+            is_super_alone: false,
+            is_super_down: false,
+            hovered_frame: None,
+            pressed_frame: None,
+            title_click: None,
+            snap: None,
+        }
+    }
 }
 
 /// What to do with a key the desktop uses.
@@ -98,6 +117,7 @@ fn to_shell_point(position: Point<f64, Logical>) -> rtk::Point {
 
 impl Compositor {
     pub(crate) fn process_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
+        self.input.last_used = Instant::now();
         match event {
             InputEvent::Keyboard { event } => self.key_changed(event.key_code(), event.state(), event.time()),
             InputEvent::PointerMotion { event } => {
@@ -150,7 +170,8 @@ impl Compositor {
         self.input.is_super_alone = is_super(typed);
         self.input.is_super_down |= is_super(typed);
         let latin = key.raw_latin_sym_or_raw_current_sym().unwrap_or(typed);
-        let key_use = if let Some(shortcut) = shortcut(modifiers, typed, latin) {
+        let shortcut = shortcut(modifiers, typed, latin).filter(|found| !self.is_locked || works_locked(*found));
+        let key_use = if let Some(shortcut) = shortcut {
             KeyUse::Shortcut(shortcut)
         } else if self.shell_has_keyboard() && !typed.is_modifier_key() {
             let is_text = !modifiers.ctrl && !modifiers.alt && !modifiers.logo;
@@ -193,6 +214,9 @@ impl Compositor {
     }
 
     fn run_shortcut(&mut self, shortcut: Shortcut) {
+        if self.is_locked && !works_locked(shortcut) {
+            return;
+        }
         match (shortcut, self.focused) {
             (Shortcut::Shell(action), _) => {
                 self.with_shell(|shell, compositor| shell.action(compositor, action));
@@ -329,6 +353,14 @@ impl Compositor {
         }
     }
 
+    /// Forgets drags and buttons that are held on windows.
+    pub(crate) fn stop_window_input(&mut self) {
+        self.drag = None;
+        self.input.snap = None;
+        self.input.pressed_frame = None;
+        self.input.title_click = None;
+    }
+
     fn frame_pressed(&mut self, id: WindowId, part: FramePart) {
         match part {
             FramePart::Title => {
@@ -395,6 +427,9 @@ impl Compositor {
     }
 
     pub(crate) fn start_drag(&mut self, id: WindowId, kind: DragKind) {
+        if self.is_locked {
+            return;
+        }
         let Some(managed) = self.window_mut(id) else {
             return;
         };
