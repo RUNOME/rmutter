@@ -4,11 +4,17 @@ use std::time::{Duration, Instant};
 
 use smithay::utils::SERIAL_COUNTER;
 
-use super::{keybindings::Shortcut, state::Compositor};
+use super::{
+    keybindings::{ShellAction, Shortcut},
+    state::Compositor,
+};
 
-/// Returns whether a shortcut works on a locked desktop, where only leaving for a terminal is safe.
+/// Returns whether a shortcut works on a locked desktop, where nothing may show or change a program.
 pub(crate) fn works_locked(shortcut: Shortcut) -> bool {
-    matches!(shortcut, Shortcut::SwitchTerminal(_))
+    matches!(
+        shortcut,
+        Shortcut::SwitchTerminal(_) | Shortcut::Shell(ShellAction::Media(_))
+    )
 }
 
 impl Compositor {
@@ -19,6 +25,7 @@ impl Compositor {
         }
         self.is_locked = true;
         self.stop_window_input();
+        self.stop_repeat();
         self.drag_icon = None;
         let (keyboard, pointer) = (self.keyboard.clone(), self.pointer.clone());
         keyboard.unset_grab(self);
@@ -73,11 +80,12 @@ impl Compositor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::core::{keybindings::ShellAction, workspaces::Step};
+    use crate::core::{keybindings::MediaKey, workspaces::Step};
 
     #[test]
-    fn a_locked_desktop_only_leaves_for_terminals() {
+    fn a_locked_desktop_only_allows_harmless_keys() {
         assert!(works_locked(Shortcut::SwitchTerminal(3)));
+        assert!(works_locked(Shortcut::Shell(ShellAction::Media(MediaKey::Mute))));
         for shortcut in [
             Shortcut::Close,
             Shortcut::Restore,

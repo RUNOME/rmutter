@@ -7,6 +7,47 @@ use super::{
     workspaces::Step,
 };
 
+/// Keys for sound, brightness and players, which work even on a locked desktop.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MediaKey {
+    VolumeUp,
+    VolumeDown,
+    Mute,
+    MicrophoneMute,
+    BrightnessUp,
+    BrightnessDown,
+    PlayPause,
+    NextTrack,
+    PreviousTrack,
+    Stop,
+}
+
+impl MediaKey {
+    fn from_keysym(key: Keysym) -> Option<Self> {
+        Some(match key {
+            Keysym::XF86_AudioRaiseVolume => MediaKey::VolumeUp,
+            Keysym::XF86_AudioLowerVolume => MediaKey::VolumeDown,
+            Keysym::XF86_AudioMute => MediaKey::Mute,
+            Keysym::XF86_AudioMicMute => MediaKey::MicrophoneMute,
+            Keysym::XF86_MonBrightnessUp => MediaKey::BrightnessUp,
+            Keysym::XF86_MonBrightnessDown => MediaKey::BrightnessDown,
+            Keysym::XF86_AudioPlay | Keysym::XF86_AudioPause => MediaKey::PlayPause,
+            Keysym::XF86_AudioNext => MediaKey::NextTrack,
+            Keysym::XF86_AudioPrev => MediaKey::PreviousTrack,
+            Keysym::XF86_AudioStop => MediaKey::Stop,
+            _ => return None,
+        })
+    }
+
+    /// Returns whether holding the key goes on changing something.
+    pub(crate) fn repeats(self) -> bool {
+        matches!(
+            self,
+            MediaKey::VolumeUp | MediaKey::VolumeDown | MediaKey::BrightnessUp | MediaKey::BrightnessDown
+        )
+    }
+}
+
 /// Something the user asked the shell for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ShellAction {
@@ -20,6 +61,7 @@ pub enum ShellAction {
     FinishSwitch,
     /// The user wants to lock the desktop.
     Lock,
+    Media(MediaKey),
     /// Another workspace came into view.
     WorkspaceChanged,
 }
@@ -53,6 +95,9 @@ fn terminal(typed: Keysym) -> Option<i32> {
 pub(crate) fn shortcut(modifiers: &ModifiersState, typed: Keysym, key: Keysym) -> Option<Shortcut> {
     if let Some(number) = terminal(typed) {
         return Some(Shortcut::SwitchTerminal(number));
+    }
+    if let Some(media) = MediaKey::from_keysym(typed) {
+        return Some(Shortcut::Shell(ShellAction::Media(media)));
     }
     let is_tab = matches!(key, Keysym::Tab | Keysym::ISO_Left_Tab);
     if is_tab && (modifiers.alt || modifiers.logo) {
@@ -115,6 +160,12 @@ mod tests {
     fn function_keys_switch_terminals() {
         let third = press(false, true, true, false, Keysym::XF86_Switch_VT_3);
         assert_eq!(third, Some(Shortcut::SwitchTerminal(3)));
+    }
+
+    #[test]
+    fn media_keys_work_with_any_modifier() {
+        let action = press(false, false, false, true, Keysym::XF86_AudioRaiseVolume);
+        assert_eq!(action, Some(Shortcut::Shell(ShellAction::Media(MediaKey::VolumeUp))));
     }
 
     #[test]

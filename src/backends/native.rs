@@ -144,6 +144,7 @@ impl NativeBackend {
             .handle
             .insert_source(session_events, move |event, (), state| match event {
                 SessionEvent::PauseSession => {
+                    state.stop_repeat();
                     libinput.suspend();
                     state.with_native(|_, native| native.pause());
                 }

@@ -17,7 +17,7 @@ pub use crate::{
     core::{
         frame::{FramePart, TITLE_BAR_HEIGHT, TitleBar, title_buttons},
         input::MouseButton,
-        keybindings::ShellAction,
+        keybindings::{MediaKey, ShellAction},
         placement::Insets,
         shell::{KeyPress, Shell},
         state::{Compositor, StartError, Waker},

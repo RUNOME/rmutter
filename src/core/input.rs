@@ -14,7 +14,13 @@ use smithay::{
         keyboard::{FilterResult, Keycode, Keysym, KeysymHandle, ModifiersState},
         pointer::{AxisFrame, ButtonEvent, CursorIcon, CursorImageStatus},
     },
-    reexports::wayland_protocols::xdg::shell::server::xdg_toplevel::State as ToplevelFlag,
+    reexports::{
+        calloop::{
+            RegistrationToken,
+            timer::{TimeoutAction, Timer},
+        },
+        wayland_protocols::xdg::shell::server::xdg_toplevel::State as ToplevelFlag,
+    },
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size},
 };
 use tracing::warn;
@@ -40,6 +46,9 @@ const WHEEL_NOTCH: f64 = 120.0;
 const PIXELS_PER_NOTCH: f64 = 15.0;
 /// Longest time between the two clicks of a double click.
 const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(400);
+/// How long a key is held before it repeats.
+const REPEAT_DELAY: Duration = Duration::from_millis(500);
+const REPEAT_INTERVAL: Duration = Duration::from_millis(33);
 /// Distance the pointer moves before a maximized window comes loose.
 const UNSNAP_DISTANCE_PX: f64 = 12.0;
 
@@ -79,6 +88,8 @@ pub(crate) struct InputState {
     pressed_frame: Option<(WindowId, FramePart)>,
     /// When and where a title bar was last clicked.
     title_click: Option<(WindowId, Instant)>,
+    /// The key that is held down and does the same again and again.
+    repeat: Option<(Keycode, RegistrationToken)>,
     /// Where a window lands if it is dropped now.
     pub snap: Option<Placement>,
 }
@@ -95,16 +106,31 @@ impl Default for InputState {
             hovered_frame: None,
             pressed_frame: None,
             title_click: None,
+            repeat: None,
             snap: None,
         }
     }
 }
 
 /// What to do with a key the desktop uses.
+#[derive(Clone, Copy)]
 enum KeyUse {
     Shortcut(Shortcut),
     Shell(KeyPress),
     Ignore,
+}
+
+impl KeyUse {
+    /// Returns whether holding the key does the same again.
+    fn repeats(self) -> bool {
+        match self {
+            KeyUse::Shortcut(Shortcut::Shell(ShellAction::Media(key))) => key.repeats(),
+            KeyUse::Shortcut(Shortcut::Shell(ShellAction::SwitchWindows { .. })) => true,
+            // Holding Enter must not send a password again and again.
+            KeyUse::Shell(press) => !matches!(press.key, Keysym::Return | Keysym::KP_Enter | Keysym::Escape),
+            KeyUse::Shortcut(_) | KeyUse::Ignore => false,
+        }
+    }
 }
 
 fn is_super(key: Keysym) -> bool {
@@ -150,13 +176,48 @@ impl Compositor {
                 KeyState::Released => state.key_released(code, &key),
             },
         );
+        let is_pressed = key_state == KeyState::Pressed;
+        if is_pressed || self.input.repeat.as_ref().is_some_and(|(held, _)| *held == code) {
+            self.stop_repeat();
+        }
+        if let Some(key_use) = key_use {
+            self.use_key(key_use);
+            if is_pressed && key_use.repeats() {
+                self.start_repeat(code, key_use);
+            }
+        }
+    }
+
+    fn use_key(&mut self, key_use: KeyUse) {
         match key_use {
-            Some(KeyUse::Shortcut(shortcut)) => self.run_shortcut(shortcut),
-            Some(KeyUse::Shell(press)) => {
+            KeyUse::Shortcut(shortcut) => self.run_shortcut(shortcut),
+            KeyUse::Shell(press) => {
                 self.with_shell(|shell, compositor| shell.key(compositor, press));
                 self.queue_redraw();
             }
-            Some(KeyUse::Ignore) | None => {}
+            KeyUse::Ignore => {}
+        }
+    }
+
+    fn start_repeat(&mut self, code: Keycode, key_use: KeyUse) {
+        let timer = Timer::from_duration(REPEAT_DELAY);
+        let started = self.handle.insert_source(timer, move |_, (), state| {
+            if matches!(key_use, KeyUse::Shell(_)) && !state.shell_has_keyboard() {
+                state.input.repeat = None;
+                return TimeoutAction::Drop;
+            }
+            state.use_key(key_use);
+            TimeoutAction::ToDuration(REPEAT_INTERVAL)
+        });
+        match started {
+            Ok(token) => self.input.repeat = Some((code, token)),
+            Err(error) => warn!(%error, "Held keys do not repeat"),
+        }
+    }
+
+    pub(crate) fn stop_repeat(&mut self) {
+        if let Some((_, token)) = self.input.repeat.take() {
+            self.handle.remove(token);
         }
     }
 
