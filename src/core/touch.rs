@@ -3,15 +3,27 @@
 use smithay::{
     backend::input::{AbsolutePositionEvent, ButtonState, Event, InputBackend, InputTime, TouchEvent, TouchSlot},
     input::touch::{DownEvent, MotionEvent, UpEvent},
-    utils::{Logical, Point, SERIAL_COUNTER},
+    utils::{Logical, Point, SERIAL_COUNTER, Transform},
 };
 
 use super::{input::BUTTON_LEFT, state::Compositor, windows::Hit};
+use crate::backends::Backend;
 
 impl Compositor {
+    /// Returns how a touchscreen is turned, which a window of another desktop takes care of itself.
+    fn touch_turn(&self) -> Transform {
+        match (&self.backend, &self.output) {
+            (Some(Backend::Native(_)), Some(output)) => output.current_transform(),
+            _ => Transform::Normal,
+        }
+    }
+
     /// Returns where a finger is, which is always on the main screen.
     fn touched_place<B: InputBackend>(&self, event: &impl AbsolutePositionEvent<B>) -> Point<f64, Logical> {
-        event.position_transformed(self.screen().size)
+        let screen = self.screen();
+        let turn = self.touch_turn();
+        let size = turn.invert().transform_size(screen.size);
+        turn.transform_point_in(event.position_transformed(size), &size.to_f64()) + screen.loc.to_f64()
     }
 
     /// Returns whether a finger moves the pointer now.

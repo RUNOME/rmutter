@@ -15,6 +15,7 @@ pub use crate::{
     backends::Display,
     compositor::{Actor, Texture},
     core::{
+        arrangement::{ScreenMode, ScreenPreference, ScreenSide, ScreenTurn},
         capture::Picture,
         frame::{FramePart, TITLE_BAR_HEIGHT, TitleBar, title_buttons},
         input::MouseButton,

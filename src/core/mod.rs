@@ -1,5 +1,6 @@
 //! Window management.
 
+pub mod arrangement;
 pub mod capture;
 pub mod drag;
 pub mod frame;

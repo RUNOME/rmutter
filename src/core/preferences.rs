@@ -3,7 +3,7 @@
 use smithay::{input::keyboard::XkbConfig, output::Scale, reexports::input::Device};
 use tracing::{debug, warn};
 
-use super::{screens::automatic_scale_of, state::Compositor};
+use super::{arrangement::ScreenPreference, screens::automatic_scale_of, state::Compositor};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preferences {
@@ -18,6 +18,8 @@ pub struct Preferences {
     pub keyboard_layout: (String, String),
     /// The command of the program that helps to type other languages, or nothing for none.
     pub input_method: Vec<String>,
+    /// What was chosen for screens, whether or not they are connected.
+    pub screens: Vec<ScreenPreference>,
 }
 
 impl Default for Preferences {
@@ -29,6 +31,7 @@ impl Default for Preferences {
             has_tap_to_click: true,
             keyboard_layout: (String::new(), String::new()),
             input_method: Vec::new(),
+            screens: Vec::new(),
         }
     }
 }
@@ -53,6 +56,14 @@ impl Preferences {
     }
 }
 
+impl Preferences {
+    /// Returns what was chosen for a screen.
+    pub(crate) fn screen(&self, name: &str) -> ScreenPreference {
+        let chosen = self.screens.iter().find(|screen| screen.name == name);
+        chosen.cloned().unwrap_or_default()
+    }
+}
+
 impl Compositor {
     pub fn preferences(&self) -> &Preferences {
         &self.preferences
@@ -65,6 +76,7 @@ impl Compositor {
         }
         let has_new_layout = self.preferences.keyboard_layout != preferences.keyboard_layout;
         let has_new_input_method = self.preferences.input_method != preferences.input_method;
+        let has_new_screens = self.preferences.screens != preferences.screens;
         self.preferences = preferences;
         // The shell can call this while a frame is drawn, when the screen cannot change.
         self.handle.insert_idle(move |state| {
@@ -74,7 +86,12 @@ impl Compositor {
             if has_new_input_method {
                 state.start_input_method();
             }
-            state.with_native(|state, native| native.set_up_pointers(&state.preferences));
+            state.with_native(|state, native| {
+                native.set_up_pointers(&state.preferences);
+                if has_new_screens {
+                    native.set_up_screens(state);
+                }
+            });
             state.update_scale();
         });
     }

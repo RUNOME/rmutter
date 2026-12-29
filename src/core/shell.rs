@@ -19,7 +19,7 @@ pub struct KeyPress {
     pub character: Option<char>,
 }
 
-/// Draws the desktop and reacts to input that is not for a program.
+/// Draws the desktop and reacts to input that is not for a program, in positions that start at the main screen.
 pub trait Shell {
     /// Reports once that programs can connect.
     fn started(&mut self, compositor: &mut Compositor);

@@ -1,4 +1,4 @@
-//! Tells X11 programs the scale of the screen, so they draw sharp pictures instead of being enlarged.
+//! Tells X11 programs the main screen and its scale, so they draw sharp pictures instead of being enlarged.
 
 use std::thread;
 
@@ -28,7 +28,7 @@ const DPI_RESOURCE: &str = "Xft.dpi";
 
 impl Compositor {
     /// Gives X11 programs as many pixels as the screen has, while windows keep their size on the desktop.
-    pub(crate) fn update_x11_scale(&mut self) {
+    pub(crate) fn update_x11_screen(&mut self) {
         let (Some(client), Some(display_number)) = (self.x11.client.clone(), self.x11.display_number) else {
             return;
         };
@@ -38,6 +38,9 @@ impl Compositor {
             .map_or(1.0, |output| output.current_scale().fractional_scale());
         self.client_compositor_state(&client).set_client_scale(scale);
         if let Some(wm) = &mut self.x11.wm {
+            if let Err(error) = wm.set_randr_primary_output(self.output.as_ref()) {
+                warn!(%error, "Could not tell X11 programs which screen is the main one");
+            }
             if let Err(error) = wm.set_xsettings(settings(scale).into_iter()) {
                 warn!(%error, "Could not tell X11 programs the scale of the screen");
             }

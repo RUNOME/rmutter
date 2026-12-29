@@ -33,6 +33,7 @@ use super::{
     lock::works_locked,
     placement::{placed_area, snap_target},
     pointer_hold::Push,
+    screens::middle,
     shell::KeyPress,
     state::Compositor,
     window::{Placement, ResizeAnchor, WindowId},
@@ -151,10 +152,6 @@ fn is_super(key: Keysym) -> bool {
     matches!(key, Keysym::Super_L | Keysym::Super_R)
 }
 
-fn to_shell_point(position: Point<f64, Logical>) -> rtk::Point {
-    rtk::Point::new(position.x as f32, position.y as f32)
-}
-
 impl Compositor {
     pub(crate) fn process_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
         self.input.last_used = Instant::now();
@@ -170,7 +167,7 @@ impl Compositor {
                 self.pointer_pushed(push, wanted);
             }
             InputEvent::PointerMotionAbsolute { event } => {
-                let place = event.position_transformed(self.screen().size);
+                let place = event.position_transformed(self.screen().size) + self.screen().loc.to_f64();
                 let delta = place - self.input.last_place.replace(place).unwrap_or(place);
                 let push = Push {
                     delta,
@@ -329,8 +326,7 @@ impl Compositor {
 
     /// Puts the pointer in the middle of the main screen.
     pub(crate) fn center_pointer(&mut self) {
-        let size = self.screen().size.to_f64();
-        self.pointer_moved((size.w / 2.0, size.h / 2.0).into(), InputTime::now());
+        self.pointer_moved(middle(self.screen()), InputTime::now());
     }
 
     pub(crate) fn pointer_moved(&mut self, position: Point<f64, Logical>, time: InputTime) {
@@ -363,7 +359,7 @@ impl Compositor {
 
     /// Tells the shell where the pointer is and returns whether something of the shell is there.
     pub(super) fn is_shell_at(&mut self, position: Point<f64, Logical>) -> bool {
-        self.with_shell(|shell, compositor| shell.pointer_moved(compositor, to_shell_point(position)))
+        self.with_shell(|shell, compositor| shell.pointer_moved(compositor, compositor.shell_point(position)))
             .unwrap_or(false)
     }
 
@@ -409,7 +405,9 @@ impl Compositor {
         }
         let button = MouseButton::from_code(code);
         let is_used = self
-            .with_shell(|shell, compositor| shell.button(compositor, to_shell_point(position), button, is_pressed))
+            .with_shell(|shell, compositor| {
+                shell.button(compositor, compositor.shell_point(position), button, is_pressed)
+            })
             .unwrap_or(false);
         if is_pressed && is_used {
             self.input.used_buttons.insert(code);
@@ -659,11 +657,17 @@ impl Compositor {
         }
     }
 
+    /// Returns where the shell sees a position on the desktop.
+    fn shell_point(&self, position: Point<f64, Logical>) -> rtk::Point {
+        let position = position - self.screen().loc.to_f64();
+        rtk::Point::new(position.x as f32, position.y as f32)
+    }
+
     /// Returns the area a dragged window would fill if it were dropped now.
     pub fn snap_preview(&self) -> Option<Rectangle<i32, Logical>> {
         self.drag?;
         let screen = self.screen_with_pointer();
-        placed_area(self.input.snap?, self.work_area(screen), screen)
+        placed_area(self.input.snap?, self.work_area(screen), screen).map(|area| self.seen_by_shell(area))
     }
 
     fn scrolled<B: InputBackend>(&mut self, event: &B::PointerAxisEvent) {
@@ -675,7 +679,7 @@ impl Compositor {
                 .or_else(|| event.amount(axis).map(|amount| amount / PIXELS_PER_NOTCH))
                 .unwrap_or(0.0)
         };
-        let position = to_shell_point(self.pointer.current_location());
+        let position = self.shell_point(self.pointer.current_location());
         let is_used =
             self.with_shell(|shell, compositor| shell.scrolled(compositor, position, notches(Axis::Vertical)));
         if is_used == Some(true) {

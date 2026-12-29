@@ -94,7 +94,7 @@ impl ManagedWindow {
     }
 
     /// Returns the visible frame on the desktop, without shadows.
-    pub fn frame(&self) -> Rectangle<i32, Logical> {
+    pub(crate) fn frame(&self) -> Rectangle<i32, Logical> {
         let mut size = self.window.geometry().size;
         size.h += self.title_bar_height();
         Rectangle::new(self.location, size)

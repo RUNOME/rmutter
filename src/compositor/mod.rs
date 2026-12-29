@@ -137,6 +137,11 @@ impl Compositor {
             self.add_x11_popups(renderer, view, &mut elements);
         }
         let is_main = self.output.as_ref() == Some(output);
+        let area = self.seen_by_shell(area);
+        let view = View {
+            origin: area.loc,
+            scale,
+        };
         let actors = self
             .with_shell(|shell, compositor| {
                 if is_main {

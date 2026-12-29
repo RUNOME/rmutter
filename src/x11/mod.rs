@@ -115,7 +115,7 @@ impl Compositor {
         self.x11.wm = Some(wm);
         self.x11.client = Some(client);
         self.x11.display_number = Some(display_number);
-        self.update_x11_scale();
+        self.update_x11_screen();
         info!(display_number, "Ready for X11 programs");
     }
 

@@ -15,7 +15,7 @@ use smithay::{
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
         },
         egl::{EGLContext, EGLDevice, EGLDisplay, context::ContextPriority},
-        input::{InputEvent, InputTime},
+        input::InputEvent,
         libinput::{LibinputInputBackend, LibinputSessionInterface},
         renderer::gles::GlesRenderer,
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
@@ -27,7 +27,7 @@ use smithay::{
         calloop::timer::{TimeoutAction, Timer},
         drm::{
             Device as _,
-            control::{Mode as DrmMode, ModeTypeFlags, connector, crtc},
+            control::{Mode as DrmMode, ModeFlags, ModeTypeFlags, connector, crtc},
         },
         input::{Device as InputDevice, DeviceCapability, Libinput},
         rustix::fs::OFlags,
@@ -43,8 +43,9 @@ use super::{BACKDROP, Backend, share_graphics};
 use crate::{
     compositor::{SceneElement, cursor::CursorPictures},
     core::{
+        arrangement::ScreenMode,
         preferences::Preferences,
-        screens::{automatic_scale_of, remember_automatic_scale},
+        screens::automatic_scale_of,
         state::{Compositor, StartError},
     },
 };
@@ -61,11 +62,6 @@ const COLOR_FORMATS: [Fourcc; 4] = [
     Fourcc::Abgr8888,
     Fourcc::Argb8888,
 ];
-const MILLIMETERS_PER_INCH: f64 = 25.4;
-/// Screens up to this density are shown without scaling.
-const COMFORTABLE_DPI: f64 = 120.0;
-const SCALE_STEP: f64 = 0.25;
-const MAX_AUTOMATIC_SCALE: f64 = 3.0;
 const MILLIHERTZ_PER_HERTZ: f64 = 1000.0;
 /// How connectors of built-in screens are named.
 const BUILT_IN_SCREENS: [&str; 3] = ["eDP", "LVDS", "DSI"];
@@ -75,6 +71,12 @@ const DEFAULT_REFRESH_MHZ: i32 = 60_000;
 struct Connection {
     connector: connector::Info,
     crtc: crtc::Handle,
+}
+
+impl Connection {
+    fn name(&self) -> String {
+        connector_name(&self.connector)
+    }
 }
 
 /// A screen that shows a part of the desktop.
@@ -259,20 +261,48 @@ impl NativeBackend {
             }
             Err(error) => warn!(%error, "Could not look for screens"),
         }
+        self.open_and_close_screens(state);
+    }
+
+    /// Follows what the user chose for the screens.
+    pub fn set_up_screens(&mut self, state: &mut Compositor) {
+        if !self.is_active {
+            // Screens cannot change while another terminal is shown, and are looked at again after that.
+            return;
+        }
+        self.open_and_close_screens(state);
+        for index in 0..self.screens.len() {
+            self.set_up_screen(state, index);
+        }
+        self.spread_desktop(state);
+        state.queue_redraw();
+    }
+
+    /// Returns the screens to use, which are all of them when the user switched every one off.
+    fn wanted_connections(&self, state: &Compositor) -> Vec<usize> {
+        let is_on = |index: &usize| !state.preferences.screen(&self.connections[*index].name()).is_off;
+        let wanted: Vec<_> = (0..self.connections.len()).filter(is_on).collect();
+        if wanted.is_empty() {
+            return (0..self.connections.len()).collect();
+        }
+        wanted
+    }
+
+    fn open_and_close_screens(&mut self, state: &mut Compositor) {
+        let wanted = self.wanted_connections(state);
         let connections = &self.connections;
         let is_gone = |screen: &mut Screen| {
-            !connections
-                .iter()
-                .any(|known| known.crtc == screen.crtc && connector_name(&known.connector) == screen.output.name())
+            let is_same = |known: &Connection| known.crtc == screen.crtc && known.name() == screen.output.name();
+            !wanted.iter().any(|index| is_same(&connections[*index]))
         };
         let gone: Vec<Screen> = self.screens.extract_if(.., is_gone).collect();
         let had_screens = !self.screens.is_empty();
         let mut has_changed = !gone.is_empty();
         for screen in gone {
-            info!(name = screen.output.name(), "Screen disconnected");
+            info!(name = screen.output.name(), "Screen no longer used");
             state.display.remove_global::<Compositor>(screen.global);
         }
-        for index in 0..self.connections.len() {
+        for index in wanted {
             let crtc = self.connections[index].crtc;
             if self.screens.iter().any(|screen| screen.crtc == crtc) {
                 continue;
@@ -296,25 +326,59 @@ impl NativeBackend {
         }
     }
 
-    /// Makes the built-in screen the main one, or else the one that was connected first.
+    /// Turns a screen and changes its picture size when the user chose something else.
+    fn set_up_screen(&mut self, state: &Compositor, index: usize) {
+        let screen = &mut self.screens[index];
+        let choice = state.preferences.screen(&screen.output.name());
+        let is_same = |known: &&Connection| known.crtc == screen.crtc;
+        let modes = self
+            .connections
+            .iter()
+            .find(is_same)
+            .map(|known| known.connector.modes());
+        if let Some(drm_mode) = modes.and_then(|modes| wanted_mode(modes, choice.mode))
+            && screen.output.current_mode() != Some(Mode::from(drm_mode))
+        {
+            let elements = DrmOutputRenderElements::<_, SceneElement>::default();
+            match screen.drm_output.use_mode(drm_mode, &mut self.renderer, &elements) {
+                Ok(()) => screen
+                    .output
+                    .change_current_state(Some(Mode::from(drm_mode)), None, None, None),
+                Err(error) => warn!(%error, name = screen.output.name(), "Could not change the picture size"),
+            }
+        }
+        if screen.output.current_transform() != choice.turn.transform() {
+            screen
+                .output
+                .change_current_state(None, Some(choice.turn.transform()), None, None);
+        }
+        screen.needs_frame = true;
+    }
+
+    /// Makes the screen the user chose the main one, or else the built-in one, or the first.
     fn spread_desktop(&self, state: &mut Compositor) {
+        let is_chosen = |screen: &&Screen| state.preferences.screen(&screen.output.name()).is_main;
         let is_built_in = |screen: &&Screen| {
             let name = screen.output.name();
             BUILT_IN_SCREENS.iter().any(|kind| name.starts_with(kind))
         };
-        let Some(main) = self.screens.iter().find(is_built_in).or(self.screens.first()) else {
+        let chosen = self.screens.iter().find(is_chosen);
+        let usual = self.screens.iter().find(is_built_in).or(self.screens.first());
+        let Some(main) = chosen.or(usual) else {
             return;
         };
         let others = self.screens.iter().filter(|screen| screen.crtc != main.crtc);
-        let others = others.map(|screen| screen.output.clone()).collect();
+        let others: Vec<_> = others.map(|screen| screen.output.clone()).collect();
         let main_scale = Scale::Fractional(state.wanted_scale(automatic_scale_of(&main.output)));
         state.change_screens(|state| {
             main.output.change_current_state(None, None, Some(main_scale), None);
+            for output in &others {
+                let scale = state.forced_scale.unwrap_or_else(|| automatic_scale_of(output));
+                output.change_current_state(None, None, Some(Scale::Fractional(scale)), None);
+            }
             state.output = Some(main.output.clone());
             state.other_outputs = others;
         });
-        let position = state.on_screen(state.pointer.current_location());
-        state.pointer_moved(position, InputTime::now());
     }
 
     fn connection_changed(&mut self, event: DrmScanEvent) {
@@ -348,7 +412,9 @@ impl NativeBackend {
     fn open_screen(&mut self, state: &mut Compositor, index: usize) -> Result<Screen, AnyError> {
         let Connection { connector, crtc } = &self.connections[index];
         let name = connector_name(connector);
-        let drm_mode = preferred_mode(connector.modes()).ok_or("the screen has no picture sizes")?;
+        let choice = state.preferences.screen(&name);
+        let preferred = preferred_mode(connector.modes()).ok_or("the screen has no picture sizes")?;
+        let drm_mode = wanted_mode(connector.modes(), choice.mode).unwrap_or(preferred);
         let mode = Mode::from(drm_mode);
         let size_mm = connector.size().unwrap_or((0, 0));
         let properties = PhysicalProperties {
@@ -359,11 +425,12 @@ impl NativeBackend {
             serial_number: String::new(),
         };
         let output = Output::new(name.clone(), properties);
-        let scale = automatic_scale(mode, size_mm.0);
-        remember_automatic_scale(&output, scale);
-        let scale = state.forced_scale.unwrap_or(scale);
-        output.set_preferred(mode);
-        output.change_current_state(Some(mode), None, Some(Scale::Fractional(scale)), Some((0, 0).into()));
+        for known in connector.modes().iter().filter(|mode| is_usable(mode)) {
+            output.add_mode(Mode::from(*known));
+        }
+        output.set_preferred(preferred.into());
+        let turn = choice.turn.transform();
+        output.change_current_state(Some(mode), Some(turn), None, Some((0, 0).into()));
 
         let device = self.manager.device();
         let mut planes = device.planes(crtc)?;
@@ -384,13 +451,7 @@ impl NativeBackend {
                 &DrmOutputRenderElements::default(),
             )
             .map_err(|error| error.to_string())?;
-        info!(
-            name,
-            width = mode.size.w,
-            height = mode.size.h,
-            scale,
-            "Screen connected"
-        );
+        info!(name, width = mode.size.w, height = mode.size.h, "Screen connected");
         let global = output.create_global::<Compositor>(&state.display);
         Ok(Screen {
             crtc: *crtc,
@@ -515,22 +576,23 @@ fn connector_name(connector: &connector::Info) -> String {
     format!("{}-{}", connector.interface().as_str(), connector.interface_id())
 }
 
+/// Pictures made of two halves flicker, so they are never offered.
+fn is_usable(mode: &DrmMode) -> bool {
+    !mode.flags().contains(ModeFlags::INTERLACE)
+}
+
+/// Returns the picture size the user chose if the screen has it, or else the one the screen prefers.
+fn wanted_mode(modes: &[DrmMode], chosen: Option<ScreenMode>) -> Option<DrmMode> {
+    let is_chosen = |mode: &&DrmMode| is_usable(mode) && chosen == Some(Mode::from(**mode).into());
+    modes.iter().find(is_chosen).copied().or_else(|| preferred_mode(modes))
+}
+
 fn preferred_mode(modes: &[DrmMode]) -> Option<DrmMode> {
     modes
         .iter()
         .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
         .or_else(|| modes.first())
         .copied()
-}
-
-/// Picks a scale that keeps text readable on dense screens.
-fn automatic_scale(mode: Mode, width_mm: u32) -> f64 {
-    if width_mm == 0 {
-        return 1.0;
-    }
-    let dpi = f64::from(mode.size.w) / (f64::from(width_mm) / MILLIMETERS_PER_INCH);
-    let steps = (dpi / COMFORTABLE_DPI / SCALE_STEP).round();
-    (steps * SCALE_STEP).clamp(1.0, MAX_AUTOMATIC_SCALE)
 }
 
 impl Compositor {
@@ -602,26 +664,5 @@ impl NativeBackend {
             device.led_update(leds.into());
             self.keyboards.push(device);
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn scale(width_px: i32, width_mm: u32) -> f64 {
-        let mode = Mode {
-            size: (width_px, 1080).into(),
-            refresh: DEFAULT_REFRESH_MHZ,
-        };
-        automatic_scale(mode, width_mm)
-    }
-
-    #[test]
-    fn dense_screens_are_scaled_up() {
-        assert_eq!(scale(1920, 527), 1.0, "24 inch full HD");
-        assert_eq!(scale(1920, 309), 1.25, "14 inch full HD");
-        assert_eq!(scale(3840, 344), 2.25, "15 inch 4K");
-        assert_eq!(scale(1920, 0), 1.0, "projector without a size");
     }
 }

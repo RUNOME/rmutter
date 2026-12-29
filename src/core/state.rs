@@ -308,7 +308,7 @@ impl Compositor {
         }
     }
 
-    /// Returns the main screen in logical pixels, which starts at the origin.
+    /// Returns the main screen in logical pixels, which another screen can push away from the origin.
     pub fn screen(&self) -> Rectangle<i32, Logical> {
         self.output.as_ref().map(area_of).unwrap_or_default()
     }

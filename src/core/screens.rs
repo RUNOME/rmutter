@@ -1,6 +1,7 @@
 //! Which screens there are, and which one a window or the pointer is on.
 
 use smithay::{
+    backend::input::InputTime,
     desktop::space::SpaceElement,
     output::Output,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -9,6 +10,7 @@ use smithay::{
 };
 
 use super::{
+    arrangement::arrange,
     state::Compositor,
     window::{ManagedWindow, WindowId},
 };
@@ -19,15 +21,26 @@ type Position = Point<f64, Logical>;
 /// The last pixel of a screen still belongs to it.
 const LAST_PIXEL: f64 = 1.0;
 
-/// The scale that fits a screen, kept together with it.
-struct AutomaticScale(f64);
+const MILLIMETERS_PER_INCH: f64 = 25.4;
+/// Screens up to this density are shown without scaling.
+const COMFORTABLE_DPI: f64 = 120.0;
+const SCALE_STEP: f64 = 0.25;
+const MAX_AUTOMATIC_SCALE: f64 = 3.0;
 
-pub(crate) fn remember_automatic_scale(output: &Output, scale: f64) {
-    output.user_data().insert_if_missing(|| AutomaticScale(scale));
+/// Picks a scale that keeps text readable on dense screens.
+fn automatic_scale(width_px: i32, width_mm: i32) -> f64 {
+    if width_mm <= 0 {
+        return 1.0;
+    }
+    let dpi = f64::from(width_px) / (f64::from(width_mm) / MILLIMETERS_PER_INCH);
+    let steps = (dpi / COMFORTABLE_DPI / SCALE_STEP).round();
+    (steps * SCALE_STEP).clamp(1.0, MAX_AUTOMATIC_SCALE)
 }
 
+/// Returns the scale that fits a screen with its picture size.
 pub(crate) fn automatic_scale_of(output: &Output) -> f64 {
-    output.user_data().get::<AutomaticScale>().map_or(1.0, |scale| scale.0)
+    let width_px = output.current_mode().map_or(0, |mode| mode.size.w);
+    automatic_scale(width_px, output.physical_properties().size.w)
 }
 
 /// Returns the part of the desktop a screen shows, in logical pixels.
@@ -35,7 +48,8 @@ pub(crate) fn area_of(output: &Output) -> Area {
     let scale = output.current_scale().fractional_scale();
     let size = output
         .current_mode()
-        .map(|mode| mode.size.to_f64().to_logical(scale).to_i32_round());
+        .map(|mode| output.current_transform().transform_size(mode.size))
+        .map(|size| size.to_f64().to_logical(scale).to_i32_round());
     Rectangle::new(output.current_location(), size.unwrap_or_default())
 }
 
@@ -59,6 +73,11 @@ fn closest(areas: &[Area], position: Position) -> Option<usize> {
     numbers.min_by(|one, other| distance(&areas[*one]).total_cmp(&distance(&areas[*other])))
 }
 
+/// Returns the closest position to one that no screen may show any more.
+fn nearest(areas: &[Area], position: Position) -> Position {
+    closest(areas, position).map_or(position, |number| limited(areas[number], position))
+}
+
 /// Moves the pointer without letting it leave the screens.
 fn pointer_step(areas: &[Area], from: Position, wanted: Position) -> Position {
     if areas.iter().any(|area| area.to_f64().contains(wanted)) {
@@ -67,7 +86,7 @@ fn pointer_step(areas: &[Area], from: Position, wanted: Position) -> Position {
     closest(areas, from).map_or(wanted, |current| limited(areas[current], wanted))
 }
 
-fn middle(area: Area) -> Position {
+pub(crate) fn middle(area: Area) -> Position {
     let area = area.to_f64();
     area.loc + area.size.downscale(2.0).to_point()
 }
@@ -112,8 +131,19 @@ impl Compositor {
         self.other_outputs.is_empty() || self.output_of(managed) == self.output.as_ref()
     }
 
-    /// Returns the windows in view that reach into an area, from back to front.
+    /// Returns an area the way the shell sees it, where the main screen starts at zero.
+    pub(crate) fn seen_by_shell(&self, area: Area) -> Area {
+        Rectangle::new(area.loc - self.screen().loc, area.size)
+    }
+
+    /// Returns where the shell draws a window.
+    pub fn place_of(&self, managed: &ManagedWindow) -> Area {
+        self.seen_by_shell(managed.frame())
+    }
+
+    /// Returns the windows in view that reach into an area the shell draws, from back to front.
     pub fn windows_in(&self, area: Area) -> impl DoubleEndedIterator<Item = &ManagedWindow> {
+        let area = Rectangle::new(area.loc + self.screen().loc, area.size);
         self.visible_windows()
             .filter(move |managed| managed.frame().overlaps(area))
     }
@@ -123,26 +153,32 @@ impl Compositor {
         pointer_step(&self.areas(), self.pointer.current_location(), position)
     }
 
-    /// Changes the screens and takes the windows along with the screen they are on.
+    /// Changes the screens and takes the windows and the pointer along with the screen they are on.
     pub(crate) fn change_screens(&mut self, change: impl FnOnce(&mut Self)) {
         let homes: Vec<(WindowId, Option<Output>)> = self
             .windows
             .iter()
             .map(|managed| (managed.id, self.output_of(managed).cloned()))
             .collect();
+        let pointer = self.pointer.current_location();
+        let pointer_home = self.output_at(pointer).cloned();
         let old_places: Vec<_> = self.outputs().map(Output::current_location).collect();
         let old_outputs: Vec<Output> = self.outputs().cloned().collect();
         change(self);
         self.line_up_screens();
+        let way_of = |state: &Self, home: Option<Output>| {
+            let home = home.filter(|home| state.outputs().any(|output| output == home))?;
+            let number = old_outputs.iter().position(|output| *output == home)?;
+            Some(home.current_location() - old_places[number])
+        };
         for (id, home) in homes {
-            let number = old_outputs.iter().position(|output| Some(output) == home.as_ref());
-            let still_there = home.filter(|home| self.outputs().any(|output| output == home));
-            if let Some((home, number)) = still_there.zip(number)
+            if let Some(way) = way_of(self, home)
                 && let Some(managed) = self.window_mut(id)
             {
-                managed.location += home.current_location() - old_places[number];
+                managed.location += way;
             }
         }
+        let pointer = pointer + way_of(self, pointer_home).unwrap_or_default().to_f64();
         for gone in old_outputs {
             if !self.outputs().any(|output| *output == gone) {
                 self.windows
@@ -151,14 +187,15 @@ impl Compositor {
             }
         }
         self.screen_changed();
+        self.pointer_moved(nearest(&self.areas(), pointer), InputTime::now());
     }
 
-    /// Puts the main screen at the origin and the others to the right of it.
+    /// Puts the other screens on the sides of the main one the user chose.
     fn line_up_screens(&self) {
-        let mut left = 0;
-        for output in self.outputs() {
-            output.change_current_state(None, None, None, Some((left, 0).into()));
-            left += area_of(output).size.w;
+        let with_side = |output: &Output| (self.preferences.screen(&output.name()).side, area_of(output).size);
+        let others: Vec<_> = self.other_outputs.iter().map(with_side).collect();
+        for (output, corner) in self.outputs().zip(arrange(self.screen().size, &others)) {
+            output.change_current_state(None, None, None, Some(corner));
         }
     }
 
@@ -201,6 +238,15 @@ impl Compositor {
 mod tests {
     use super::*;
 
+    #[test]
+    fn dense_screens_are_scaled_up() {
+        assert_eq!(automatic_scale(1920, 527), 1.0, "24 inch full HD");
+        assert_eq!(automatic_scale(1920, 309), 1.25, "14 inch full HD");
+        assert_eq!(automatic_scale(3840, 344), 2.25, "15 inch 4K");
+        assert_eq!(automatic_scale(1920, 344), 1.25, "15 inch 4K that shows full HD");
+        assert_eq!(automatic_scale(1920, 0), 1.0, "projector without a size");
+    }
+
     /// A main screen with a smaller one to its right.
     fn two_screens() -> [Area; 2] {
         [
@@ -216,6 +262,13 @@ mod tests {
         assert_eq!(find(1000.0, 100.0), Some(1));
         assert_eq!(find(1300.0, 500.0), Some(1));
         assert_eq!(closest(&[], (0.0, 0.0).into()), None);
+    }
+
+    #[test]
+    fn the_pointer_comes_back_from_a_screen_that_is_gone() {
+        let main = &two_screens()[..1];
+        assert_eq!(nearest(main, (1300.0, 100.0).into()), (999.0, 100.0).into());
+        assert_eq!(nearest(main, (5.0, 6.0).into()), (5.0, 6.0).into());
     }
 
     #[test]

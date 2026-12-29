@@ -416,7 +416,7 @@ impl Compositor {
         }
         self.tidy_workspaces();
         self.tell_windows_their_screens();
-        self.update_x11_scale();
+        self.update_x11_screen();
         self.queue_redraw();
     }
 
