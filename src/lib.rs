@@ -7,6 +7,7 @@ mod wayland;
 mod x11;
 
 pub use smithay::{
+    backend::input::TouchSlot as Finger,
     input::keyboard::Keysym,
     utils::{Logical, Point, Rectangle, Size},
 };
@@ -22,6 +23,7 @@ pub use crate::{
         keybindings::{MediaKey, PicturePart, ShellAction},
         placement::Insets,
         preferences::Preferences,
+        screen_keys::KeyNames,
         sharing::{Frame, FrameSink, ScreenInfo, ShareId, ShareSource},
         shell::{KeyPress, Shell},
         state::{Compositor, StartError, Waker},

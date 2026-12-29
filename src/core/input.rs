@@ -99,6 +99,10 @@ pub(crate) struct InputState {
     pub pointer_hint: Option<(WlSurface, Point<f64, Logical>)>,
     /// The last place from a device that reports places instead of movements.
     last_place: Option<Point<f64, Logical>>,
+    /// Whether the screen was touched after the last use of a mouse or a keyboard.
+    pub is_touched: bool,
+    /// Fingers the shell used, so programs do not see them.
+    pub used_fingers: HashSet<TouchSlot>,
     /// The finger that is used as a mouse.
     pub pointing_finger: Option<TouchSlot>,
     /// How far the fingers went that swipe over the desktop.
@@ -121,6 +125,8 @@ impl Default for InputState {
             snap: None,
             pointer_hint: None,
             last_place: None,
+            is_touched: false,
+            used_fingers: HashSet::new(),
             pointing_finger: None,
             swipe: None,
         }
@@ -155,6 +161,14 @@ fn is_super(key: Keysym) -> bool {
 impl Compositor {
     pub(crate) fn process_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
         self.input.last_used = Instant::now();
+        match &event {
+            InputEvent::TouchDown { .. } => self.input.is_touched = true,
+            InputEvent::Keyboard { .. }
+            | InputEvent::PointerMotion { .. }
+            | InputEvent::PointerMotionAbsolute { .. }
+            | InputEvent::PointerButton { .. } => self.input.is_touched = false,
+            _ => {}
+        }
         match event {
             InputEvent::Keyboard { event } => self.key_changed(event.key_code(), event.state(), event.time()),
             InputEvent::PointerMotion { event } => {
@@ -189,7 +203,7 @@ impl Compositor {
         }
     }
 
-    fn key_changed(&mut self, code: Keycode, key_state: KeyState, time: InputTime) {
+    pub(super) fn key_changed(&mut self, code: Keycode, key_state: KeyState, time: InputTime) {
         let keyboard = self.keyboard.clone();
         let serial = SERIAL_COUNTER.next_serial();
         let key_use = keyboard.input(
@@ -658,7 +672,7 @@ impl Compositor {
     }
 
     /// Returns where the shell sees a position on the desktop.
-    fn shell_point(&self, position: Point<f64, Logical>) -> rtk::Point {
+    pub(super) fn shell_point(&self, position: Point<f64, Logical>) -> rtk::Point {
         let position = position - self.screen().loc.to_f64();
         rtk::Point::new(position.x as f32, position.y as f32)
     }

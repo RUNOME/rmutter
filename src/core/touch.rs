@@ -33,6 +33,13 @@ impl Compositor {
 
     pub(crate) fn touch_down<B: InputBackend>(&mut self, event: &B::TouchDownEvent) {
         let (place, slot, time) = (self.touched_place::<B>(event), event.slot(), event.time());
+        let point = self.shell_point(place);
+        let is_used = self.with_shell(|shell, compositor| shell.finger_down(compositor, slot, point));
+        if is_used == Some(true) {
+            self.input.used_fingers.insert(slot);
+            self.queue_redraw();
+            return;
+        }
         let hit = self.hit_at(place);
         if let (Some(Hit::Surface(id, surface, origin)), Some(touch)) = (hit, self.seat.get_touch())
             && !self.is_shell_at(place)
@@ -56,6 +63,9 @@ impl Compositor {
 
     pub(crate) fn touch_moved<B: InputBackend>(&mut self, event: &B::TouchMotionEvent) {
         let (place, slot, time) = (self.touched_place::<B>(event), event.slot(), event.time());
+        if self.input.used_fingers.contains(&slot) {
+            return;
+        }
         if self.is_pointing(slot) {
             self.pointer_moved(place, time);
         } else if let Some(touch) = self.seat.get_touch() {
@@ -69,7 +79,10 @@ impl Compositor {
     }
 
     pub(crate) fn touch_up(&mut self, slot: TouchSlot, time: InputTime) {
-        if self.is_pointing(slot) {
+        if self.input.used_fingers.remove(&slot) {
+            self.with_shell(|shell, compositor| shell.finger_up(compositor, slot));
+            self.queue_redraw();
+        } else if self.is_pointing(slot) {
             self.input.pointing_finger = None;
             self.button_changed(BUTTON_LEFT, ButtonState::Released, time);
         } else if let Some(touch) = self.seat.get_touch() {
@@ -85,6 +98,10 @@ impl Compositor {
     }
 
     pub(crate) fn touch_cancelled(&mut self) {
+        for slot in std::mem::take(&mut self.input.used_fingers) {
+            self.with_shell(|shell, compositor| shell.finger_up(compositor, slot));
+            self.queue_redraw();
+        }
         if self.input.pointing_finger.take().is_some() {
             self.button_changed(BUTTON_LEFT, ButtonState::Released, InputTime::now());
         }

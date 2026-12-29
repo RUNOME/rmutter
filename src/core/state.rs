@@ -262,7 +262,13 @@ impl Compositor {
     pub(crate) fn with_shell<T>(&mut self, call: impl FnOnce(&mut dyn Shell, &mut Compositor) -> T) -> Option<T> {
         let mut shell = self.shell.take()?;
         let result = call(shell.as_mut(), self);
-        self.insets = shell.insets();
+        let insets = shell.insets();
+        let before = std::mem::replace(&mut self.insets, insets);
+        if before != insets {
+            let has_less_room = insets.bottom > before.bottom;
+            self.handle.insert_idle(move |state| state.room_changed(has_less_room));
+            self.waker.wake();
+        }
         self.shell = Some(shell);
         Some(result)
     }

@@ -524,7 +524,7 @@ fn apply_x11_placement(managed: &ManagedWindow, surface: &X11Surface, size: Opti
 }
 
 /// Tells a program which area its window has to fill.
-fn apply_placement(managed: &ManagedWindow, size: Option<Size<i32, Logical>>) {
+pub(super) fn apply_placement(managed: &ManagedWindow, size: Option<Size<i32, Logical>>) {
     if let Some(surface) = managed.window.x11_surface() {
         apply_x11_placement(managed, surface, size);
         return;

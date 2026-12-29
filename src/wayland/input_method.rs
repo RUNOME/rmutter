@@ -3,7 +3,10 @@
 use smithay::{
     backend::input::{Event, InputEvent, KeyboardKeyEvent},
     desktop::{PopupKind, PopupManager, utils::bbox_from_surface_tree},
-    reexports::wayland_server::{Client, protocol::wl_surface::WlSurface},
+    reexports::{
+        wayland_protocols::wp::text_input::zv3::server::zwp_text_input_v3::{ContentHint, ContentPurpose},
+        wayland_server::{Client, protocol::wl_surface::WlSurface},
+    },
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size},
     wayland::{
         input_method::{InputMethodHandler, PopupSurface},
@@ -83,7 +86,15 @@ impl InputMethodHandler for Compositor {
     }
 }
 
-impl TextInputActivation for Compositor {}
+impl TextInputActivation for Compositor {
+    fn activated(&mut self, _content_type: Option<(ContentHint, ContentPurpose)>) {
+        self.queue_redraw();
+    }
+
+    fn deactivated(&mut self) {
+        self.queue_redraw();
+    }
+}
 
 impl VirtualKeyboardHandler for Compositor {
     /// Passes on the keys the input method has no use for.

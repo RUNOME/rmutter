@@ -13,7 +13,7 @@ use smithay::{
 
 use tracing::warn;
 
-use super::{drag::Edges, frame::TITLE_BAR_HEIGHT};
+use super::{drag::Edges, frame::TITLE_BAR_HEIGHT, room::Pushed};
 use crate::x11::KeyboardFocus;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -53,6 +53,8 @@ pub struct ManagedWindow {
     /// The placement to go back to after fullscreen.
     pub(crate) before_fullscreen: Placement,
     pub(crate) anchor: Option<ResizeAnchor>,
+    /// Set while the window makes room for the desktop.
+    pub(super) pushed: Option<Pushed>,
     pub(crate) is_minimized: bool,
     /// The offset and total size of the shadows an X11 program draws around a floating window.
     x11_shadows: Rectangle<i32, Logical>,
@@ -71,6 +73,7 @@ impl ManagedWindow {
             restore: None,
             before_fullscreen: Placement::Floating,
             anchor: None,
+            pushed: None,
             is_minimized: false,
             x11_shadows: Rectangle::default(),
             is_mapped: false,

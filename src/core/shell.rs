@@ -1,6 +1,7 @@
 //! What a desktop shell provides to the compositor.
 
 use smithay::{
+    backend::input::TouchSlot as Finger,
     input::keyboard::Keysym,
     utils::{Logical, Rectangle},
 };
@@ -60,6 +61,13 @@ pub trait Shell {
         button: MouseButton,
         is_pressed: bool,
     ) -> bool;
+
+    /// Returns whether the shell used a finger that touched the screen, which it then keeps until the finger leaves.
+    fn finger_down(&mut self, _compositor: &mut Compositor, _finger: Finger, _position: rtk::Point) -> bool {
+        false
+    }
+
+    fn finger_up(&mut self, _compositor: &mut Compositor, _finger: Finger) {}
 
     /// Scrolls by a number of wheel notches and returns whether the shell used it.
     fn scrolled(&mut self, compositor: &mut Compositor, position: rtk::Point, notches: f64) -> bool;
