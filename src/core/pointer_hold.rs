@@ -51,6 +51,10 @@ impl Compositor {
         }
     }
 
+    fn pointed_surface(&self) -> Option<WlSurface> {
+        self.pointer.current_focus().map(|focus| focus.surface)
+    }
+
     fn hold_on(&self, surface: &WlSurface, inside: Position) -> Hold {
         with_pointer_constraint(surface, &self.pointer, |constraint| {
             let Some(constraint) = constraint.filter(|constraint| constraint.is_active()) else {
@@ -73,14 +77,17 @@ impl Compositor {
         // A program only holds the pointer while the pointer is on it and not on a menu of the desktop.
         let focus = self
             .used_surface_at(position)
-            .filter(|(surface, _)| self.drag.is_none() && self.pointer.current_focus().as_ref() == Some(surface));
+            .filter(|(surface, _)| self.drag.is_none() && self.pointed_surface().as_ref() == Some(surface));
         let pointer = self.pointer.clone();
         let moved = RelativeMotionEvent {
             delta: push.delta,
             delta_unaccel: push.delta_raw,
             time: push.time,
         };
-        pointer.relative_motion(self, focus.clone(), &moved);
+        let target = focus
+            .clone()
+            .map(|(surface, origin)| (self.pointer_focus(surface), origin));
+        pointer.relative_motion(self, target, &moved);
         let Some((surface, origin)) = focus else {
             self.pointer_moved(wanted, push.time);
             return;
@@ -101,7 +108,7 @@ impl Compositor {
 
     /// Lets the window in use hold the pointer once the pointer is where the program wants it.
     pub(crate) fn update_pointer_hold(&mut self) {
-        let Some(surface) = self.pointer.current_focus() else {
+        let Some(surface) = self.pointed_surface() else {
             return;
         };
         let position = self.pointer.current_location();

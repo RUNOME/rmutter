@@ -1,6 +1,7 @@
 //! Support for X11 programs, which talk to this compositor through Xwayland.
 
 mod focus;
+mod pointer_focus;
 mod scale;
 mod windows;
 
@@ -16,7 +17,7 @@ use smithay::{
 };
 use tracing::{info, warn};
 
-pub(crate) use self::focus::KeyboardFocus;
+pub(crate) use self::{focus::KeyboardFocus, pointer_focus::PointerFocus};
 use crate::core::state::Compositor;
 
 /// How long programs wait for Xwayland before they start without it.

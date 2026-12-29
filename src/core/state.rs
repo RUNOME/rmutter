@@ -380,6 +380,7 @@ impl Compositor {
         focus: Option<(WlSurface, Point<f64, Logical>)>,
         time: InputTime,
     ) {
+        let focus = focus.map(|(surface, origin)| (self.pointer_focus(surface), origin));
         let pointer = self.pointer.clone();
         let event = MotionEvent {
             location: position,

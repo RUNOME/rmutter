@@ -35,7 +35,7 @@ use tracing::warn;
 
 use crate::{
     core::state::{ClientState, Compositor},
-    x11::KeyboardFocus,
+    x11::{KeyboardFocus, PointerFocus},
 };
 
 impl BufferHandler for Compositor {
@@ -186,7 +186,7 @@ impl FractionalScaleHandler for Compositor {
 
 impl SeatHandler for Compositor {
     type KeyboardFocus = KeyboardFocus;
-    type PointerFocus = WlSurface;
+    type PointerFocus = PointerFocus;
     type TouchFocus = WlSurface;
 
     fn seat_state(&mut self) -> &mut SeatState<Self> {
