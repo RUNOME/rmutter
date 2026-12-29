@@ -1,5 +1,7 @@
 //! Turns what the shell wants to show into something the graphics card can draw.
 
+pub(crate) mod cursor;
+
 use rtk::{Canvas, Rect};
 use smithay::{
     backend::{
@@ -163,8 +165,25 @@ impl Compositor {
         elements.extend(scaled);
     }
 
-    fn add_pointer_pictures(&self, renderer: &mut GlesRenderer, scale: f64, elements: &mut Vec<SceneElement>) {
+    fn add_pointer_pictures(&mut self, renderer: &mut GlesRenderer, scale: f64, elements: &mut Vec<SceneElement>) {
         let position = self.pointer.current_location();
+        if let (CursorImageStatus::Named(icon), Some(pictures)) = (&self.cursor, &mut self.cursor_pictures) {
+            let picture = pictures.picture(*icon, scale);
+            let corner: Point<i32, Physical> = position.to_physical(scale).to_i32_round() - picture.hotspot;
+            let element = MemoryRenderBufferRenderElement::from_buffer(
+                renderer,
+                corner.to_f64(),
+                &picture.buffer,
+                None,
+                None,
+                Some(picture.size),
+                Kind::Cursor,
+            );
+            match element {
+                Ok(element) => elements.push(element.into()),
+                Err(error) => warn!(%error, "Could not draw the pointer"),
+            }
+        }
         let mut add = |surface: &WlSurface, hotspot: Point<i32, smithay::utils::Logical>, kind: Kind| {
             let corner = (position - hotspot.to_f64()).to_physical(scale).to_i32_round();
             let parts: Vec<SceneElement> =

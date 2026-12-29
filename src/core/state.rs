@@ -37,7 +37,11 @@ use super::{
     drag::Drag, input::InputState, placement::Insets, shell::Shell, window::ManagedWindow, window::WindowId,
     workspaces::Workspaces,
 };
-use crate::{backends::nested::NestedBackend, wayland::Protocols};
+use crate::{
+    backends::{Backend, Display as Target, native::NativeBackend, nested::NestedBackend},
+    compositor::cursor::CursorPictures,
+    wayland::Protocols,
+};
 
 const KEY_REPEAT_DELAY_MS: i32 = 500;
 const KEY_REPEATS_PER_SECOND: i32 = 30;
@@ -84,7 +88,7 @@ pub struct Compositor {
     pub(crate) handle: LoopHandle<'static, Compositor>,
     pub(crate) signal: LoopSignal,
     socket_name: String,
-    pub(crate) backend: Option<NestedBackend>,
+    pub(crate) backend: Option<Backend>,
     pub(crate) output: Option<Output>,
     pub(crate) protocols: Protocols,
     pub(crate) popups: PopupManager,
@@ -93,6 +97,8 @@ pub struct Compositor {
     pub(crate) keyboard: KeyboardHandle<Compositor>,
     pub(crate) input: InputState,
     pub(crate) cursor: CursorImageStatus,
+    /// Pictures of the pointer, unless another desktop draws it.
+    pub(crate) cursor_pictures: Option<CursorPictures>,
     pub(crate) drag_icon: Option<WlSurface>,
     pub(crate) drag: Option<Drag>,
     /// Every window from back to front.
@@ -111,18 +117,21 @@ pub struct Compositor {
 }
 
 impl Compositor {
-    /// Runs a desktop inside a window of another desktop until the user leaves it.
+    /// Runs a desktop until the user leaves it.
     ///
     /// The callback runs once programs can connect.
-    pub fn run_nested(
+    pub fn run(
         shell: Box<dyn Shell>,
-        scale: f64,
+        target: Target,
         on_ready: impl FnOnce(&mut Compositor),
     ) -> Result<(), StartError> {
         let mut event_loop: EventLoop<'static, Compositor> =
             EventLoop::try_new().map_err(|error| StartError::new("create the event loop", error))?;
         let mut state = Self::new(&event_loop, shell)?;
-        NestedBackend::start(&mut state, scale)?;
+        match target {
+            Target::Window { scale } => NestedBackend::start(&mut state, scale)?,
+            Target::Screen { scale } => NativeBackend::start(&mut state, scale)?,
+        }
         info!(socket = state.socket_name, "Ready for programs");
         on_ready(&mut state);
         event_loop
@@ -163,6 +172,7 @@ impl Compositor {
             keyboard,
             input: InputState::default(),
             cursor: CursorImageStatus::default_named(),
+            cursor_pictures: None,
             drag_icon: None,
             drag: None,
             windows: Vec::new(),

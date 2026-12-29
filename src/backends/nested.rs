@@ -5,10 +5,9 @@ use std::time::Duration;
 use smithay::{
     backend::{
         egl::EGLDevice,
-        renderer::{ImportDma, ImportMemWl, damage::OutputDamageTracker, gles::GlesRenderer},
+        renderer::{damage::OutputDamageTracker, gles::GlesRenderer},
         winit::{self, WinitEvent, WinitGraphicsBackend},
     },
-    desktop::utils::send_frames_surface_tree,
     input::pointer::CursorImageStatus,
     output::{Mode, Output, PhysicalProperties, Scale, Subpixel},
     reexports::{
@@ -19,10 +18,10 @@ use smithay::{
         winit::cursor::Cursor,
     },
     utils::{Physical, Size, Transform},
-    wayland::dmabuf::DmabufFeedbackBuilder,
 };
 use tracing::{error, warn};
 
+use super::{Backend, share_graphics};
 use crate::core::state::{Compositor, StartError};
 
 const REFRESH_MHZ: i32 = 60_000;
@@ -80,14 +79,18 @@ impl NestedBackend {
             Some((0, 0).into()),
         );
         output.set_preferred(size);
-        share_graphics(state, graphics.renderer());
+        let node = EGLDevice::device_for_display(graphics.renderer().egl_context().display())
+            .and_then(|device| device.try_get_render_node())
+            .ok()
+            .flatten();
+        share_graphics(state, graphics.renderer(), node);
         state.output = Some(output.clone());
-        state.backend = Some(Self {
+        state.backend = Some(Backend::Nested(Box::new(Self {
             damage: OutputDamageTracker::from_output(&output),
             graphics,
             output,
             is_waiting: false,
-        });
+        })));
         let stop_on_drop = StopOnDrop(state.signal.clone());
         state
             .handle
@@ -142,7 +145,7 @@ impl NestedBackend {
         let next_frame = state
             .handle
             .insert_source(Timer::from_duration(FRAME_TIME), |_, (), state| {
-                if let Some(backend) = &mut state.backend {
+                if let Some(Backend::Nested(backend)) = &mut state.backend {
                     backend.is_waiting = false;
                 }
                 TimeoutAction::Drop
@@ -165,22 +168,6 @@ impl NestedBackend {
     }
 }
 
-/// Lets programs hand over pictures without copying them.
-fn share_graphics(state: &mut Compositor, renderer: &mut GlesRenderer) {
-    state.protocols.shm.update_formats(renderer.shm_formats());
-    let formats = renderer.dmabuf_formats();
-    let node = EGLDevice::device_for_display(renderer.egl_context().display())
-        .and_then(|device| device.try_get_render_node())
-        .ok()
-        .flatten();
-    let feedback = node.and_then(|node| DmabufFeedbackBuilder::new(node.dev_id(), formats.clone()).build().ok());
-    let dmabuf = &mut state.protocols.dmabuf;
-    match feedback {
-        Some(feedback) => dmabuf.create_global_with_default_feedback::<Compositor>(&state.display, &feedback),
-        None => dmabuf.create_global::<Compositor>(&state.display, formats),
-    };
-}
-
 impl Compositor {
     fn nested_event(&mut self, event: WinitEvent) {
         match event {
@@ -195,23 +182,6 @@ impl Compositor {
             WinitEvent::Redraw => self.queue_redraw(),
             WinitEvent::CloseRequested => self.quit(),
             WinitEvent::Focus(_) => {}
-        }
-    }
-
-    /// Tells programs that they may draw again.
-    fn send_frames(&self, output: &Output) {
-        let time = self.start_time.elapsed();
-        for managed in self.windows() {
-            managed
-                .window
-                .send_frame(output, time, Some(Duration::ZERO), |_, _| Some(output.clone()));
-        }
-        let cursor = match &self.cursor {
-            CursorImageStatus::Surface(surface) => Some(surface),
-            _ => None,
-        };
-        for surface in cursor.into_iter().chain(&self.drag_icon) {
-            send_frames_surface_tree(surface, output, time, Some(Duration::ZERO), |_, _| Some(output.clone()));
         }
     }
 }

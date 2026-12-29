@@ -9,7 +9,8 @@ use smithay::{
         },
     },
     desktop::PopupKind,
-    input::{Seat, SeatHandler, SeatState, pointer::CursorImageStatus, tablet::TabletSeatHandler},
+    input::{Seat, SeatHandler, SeatState, keyboard::LedState, pointer::CursorImageStatus, tablet::TabletSeatHandler},
+    reexports::calloop::Interest,
     reexports::wayland_server::{
         Client, Resource,
         protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface},
@@ -17,9 +18,11 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            CompositorClientState, CompositorHandler, CompositorState, get_parent, is_sync_subsurface, with_states,
+            BufferAssignment, CompositorClientState, CompositorHandler, CompositorState, SurfaceAttributes,
+            add_blocker, add_pre_commit_hook, get_parent, is_sync_subsurface, with_states,
         },
-        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier},
+        dmabuf::{DmabufGlobal, DmabufHandler, DmabufState, ImportNotifier, get_dmabuf},
+        drm_syncobj::{DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState},
         fractional_scale::{FractionalScaleHandler, with_fractional_scale},
         output::OutputHandler,
         pointer_constraints::PointerConstraintsHandler,
@@ -47,6 +50,10 @@ impl CompositorHandler for Compositor {
             .compositor
     }
 
+    fn new_surface(&mut self, surface: &WlSurface) {
+        add_pre_commit_hook::<Self, _>(surface, |state, _, surface| state.wait_for_picture(surface));
+    }
+
     fn commit(&mut self, surface: &WlSurface) {
         on_commit_buffer_handler::<Self>(surface);
         if !is_sync_subsurface(surface) {
@@ -63,6 +70,45 @@ impl CompositorHandler for Compositor {
 }
 
 impl Compositor {
+    /// Holds back a commit until the graphics card has finished drawing its picture.
+    fn wait_for_picture(&mut self, surface: &WlSurface) {
+        let (finish_point, dmabuf) = with_states(surface, |states| {
+            let mut sync = states.cached_state.get::<DrmSyncobjCachedState>();
+            let finish_point = sync.pending().acquire_point.clone();
+            let mut attributes = states.cached_state.get::<SurfaceAttributes>();
+            let dmabuf = match attributes.pending().buffer.as_ref() {
+                Some(BufferAssignment::NewBuffer(buffer)) => get_dmabuf(buffer).cloned().ok(),
+                _ => None,
+            };
+            (finish_point, dmabuf)
+        });
+        let (Some(dmabuf), Some(client)) = (dmabuf, surface.client()) else {
+            return;
+        };
+        let resume = move |state: &mut Compositor| {
+            let display = state.display.clone();
+            state.client_compositor_state(&client).blocker_cleared(state, &display);
+        };
+        if let Some((blocker, source)) = finish_point.and_then(|point| point.generate_blocker().ok()) {
+            let resume = resume.clone();
+            let is_watched = self.handle.insert_source(source, move |(), (), state| {
+                resume(state);
+                Ok(())
+            });
+            if is_watched.is_ok() {
+                add_blocker(surface, blocker);
+            }
+        } else if let Ok((blocker, source)) = dmabuf.generate_blocker(Interest::READ) {
+            let is_watched = self.handle.insert_source(source, move |(), _, state| {
+                resume(state);
+                Ok(())
+            });
+            if is_watched.is_ok() {
+                add_blocker(surface, blocker);
+            }
+        }
+    }
+
     /// Handles a commit of a window, including its first and last picture.
     fn root_committed(&mut self, root: &WlSurface) {
         let Some(id) = self.window_of(root) else {
@@ -148,9 +194,19 @@ impl SeatHandler for Compositor {
         set_primary_focus(&self.display, seat, client);
     }
 
+    fn led_state_changed(&mut self, _seat: &Seat<Self>, leds: LedState) {
+        self.with_native(|_, native| native.show_leds(leds));
+    }
+
     fn cursor_image(&mut self, _seat: &Seat<Self>, image: CursorImageStatus) {
         self.cursor = image;
         self.queue_redraw();
+    }
+}
+
+impl DrmSyncobjHandler for Compositor {
+    fn drm_syncobj_state(&mut self) -> Option<&mut DrmSyncobjState> {
+        self.protocols.syncobj.as_mut()
     }
 }
 

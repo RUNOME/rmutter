@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent, InputTime, KeyState,
-        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent,
+        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
     },
     input::{
         keyboard::{FilterResult, Keycode, Keysym, KeysymHandle, ModifiersState},
@@ -86,6 +86,10 @@ impl Compositor {
     pub(crate) fn process_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
         match event {
             InputEvent::Keyboard { event } => self.key_changed(event.key_code(), event.state(), event.time()),
+            InputEvent::PointerMotion { event } => {
+                let position = self.on_screen(self.pointer.current_location() + event.delta());
+                self.pointer_moved(position, event.time());
+            }
             InputEvent::PointerMotionAbsolute { event } => {
                 let position = event.position_transformed(self.screen().size);
                 self.pointer_moved(position, event.time());
@@ -132,7 +136,7 @@ impl Compositor {
         self.input.is_super_alone = is_super(typed);
         self.input.is_super_down |= is_super(typed);
         let latin = key.raw_latin_sym_or_raw_current_sym().unwrap_or(typed);
-        let key_use = if let Some(shortcut) = shortcut(modifiers, latin) {
+        let key_use = if let Some(shortcut) = shortcut(modifiers, typed, latin) {
             KeyUse::Shortcut(shortcut)
         } else if self.shell_has_keyboard() && !typed.is_modifier_key() {
             let is_text = !modifiers.ctrl && !modifiers.alt && !modifiers.logo;
@@ -182,6 +186,9 @@ impl Compositor {
             }
             (Shortcut::SwitchWorkspace(step), _) => self.step_workspace(step),
             (Shortcut::MoveToWorkspace(step), _) => self.step_window_workspace(step),
+            (Shortcut::SwitchTerminal(number), _) => {
+                self.with_native(|_, native| native.switch_terminal(number));
+            }
             (Shortcut::Close, Some(id)) => self.close_window(id),
             (Shortcut::Minimize, Some(id)) => self.minimize_window(id),
             (Shortcut::Place(placement), Some(id)) => self.place_window(id, placement),
@@ -189,6 +196,20 @@ impl Compositor {
             (_, None) => {}
         }
         self.queue_redraw();
+    }
+
+    /// Returns the closest position on the screen.
+    fn on_screen(&self, position: Point<f64, Logical>) -> Point<f64, Logical> {
+        const LAST_PIXEL: f64 = 1.0;
+        let size = self.screen().size.to_f64();
+        let limited = |value: f64, length: f64| value.clamp(0.0, (length - LAST_PIXEL).max(0.0));
+        (limited(position.x, size.w), limited(position.y, size.h)).into()
+    }
+
+    /// Puts the pointer in the middle of a screen that just appeared.
+    pub(crate) fn center_pointer(&mut self) {
+        let size = self.screen().size.to_f64();
+        self.pointer_moved((size.w / 2.0, size.h / 2.0).into(), InputTime::now());
     }
 
     pub(crate) fn pointer_moved(&mut self, position: Point<f64, Logical>, time: InputTime) {

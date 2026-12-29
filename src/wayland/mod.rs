@@ -11,6 +11,7 @@ use smithay::{
         compositor::CompositorState,
         cursor_shape::CursorShapeManagerState,
         dmabuf::DmabufState,
+        drm_syncobj::DrmSyncobjState,
         fractional_scale::FractionalScaleManagerState,
         output::OutputManagerState,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
@@ -31,6 +32,8 @@ pub(crate) struct Protocols {
     pub primary_selection: PrimarySelectionState,
     pub seat: SeatState<Compositor>,
     pub shm: ShmState,
+    /// Lets programs say when their pictures are finished, if the graphics card supports it.
+    pub syncobj: Option<DrmSyncobjState>,
     pub xdg_activation: XdgActivationState,
     pub xdg_shell: XdgShellState,
 }
@@ -49,6 +52,7 @@ impl Protocols {
             primary_selection: PrimarySelectionState::new::<Compositor>(display),
             seat: SeatState::new(),
             shm: ShmState::new::<Compositor>(display, Vec::new()),
+            syncobj: None,
             xdg_activation: XdgActivationState::new::<Compositor>(display),
             xdg_shell: XdgShellState::new::<Compositor>(display),
         }

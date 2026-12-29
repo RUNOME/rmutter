@@ -1,0 +1,567 @@
+//! Shows the desktop on a screen of this computer.
+
+use std::{path::Path, time::Duration};
+
+use smithay::{
+    backend::{
+        allocator::{
+            Fourcc,
+            gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
+        },
+        drm::{
+            DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, NodeType,
+            compositor::{FrameFlags, PrimaryPlaneElement},
+            exporter::gbm::GbmFramebufferExporter,
+            output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
+        },
+        egl::{EGLContext, EGLDevice, EGLDisplay, context::ContextPriority},
+        input::InputEvent,
+        libinput::{LibinputInputBackend, LibinputSessionInterface},
+        renderer::gles::GlesRenderer,
+        session::{Event as SessionEvent, Session, libseat::LibSeatSession},
+        udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
+    },
+    input::keyboard::LedState,
+    output::{Mode, Output, PhysicalProperties, Scale},
+    reexports::{
+        calloop::timer::{TimeoutAction, Timer},
+        drm::{
+            Device as _,
+            control::{Mode as DrmMode, ModeTypeFlags, connector, crtc},
+        },
+        input::{Device as InputDevice, DeviceCapability, Libinput},
+        rustix::fs::OFlags,
+        wayland_server::backend::GlobalId,
+    },
+    utils::DeviceFd,
+    wayland::drm_syncobj::{DrmSyncobjState, supports_syncobj_eventfd},
+};
+use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
+use tracing::{error, info, warn};
+
+use super::{Backend, share_graphics};
+use crate::{
+    compositor::{SceneElement, cursor::CursorPictures},
+    core::state::{Compositor, StartError},
+};
+
+type AnyError = Box<dyn std::error::Error>;
+type Allocator = GbmAllocator<DrmDeviceFd>;
+type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
+type ScreenManager = DrmOutputManager<Allocator, Exporter, (), DrmDeviceFd>;
+
+/// Wide color first, then the formats every card supports.
+const COLOR_FORMATS: [Fourcc; 4] = [
+    Fourcc::Abgr2101010,
+    Fourcc::Argb2101010,
+    Fourcc::Abgr8888,
+    Fourcc::Argb8888,
+];
+const BACKDROP: [f32; 4] = [0.0, 0.0, 0.0, 1.0];
+const MILLIMETERS_PER_INCH: f64 = 25.4;
+/// Screens up to this density are shown without scaling.
+const COMFORTABLE_DPI: f64 = 120.0;
+const SCALE_STEP: f64 = 0.25;
+const MAX_AUTOMATIC_SCALE: f64 = 3.0;
+const MILLIHERTZ_PER_HERTZ: f64 = 1000.0;
+const DEFAULT_REFRESH_MHZ: i32 = 60_000;
+
+/// A screen that is plugged in, whether or not the desktop is on it.
+struct Connection {
+    connector: connector::Info,
+    crtc: crtc::Handle,
+}
+
+/// The screen the desktop is on.
+struct Screen {
+    crtc: crtc::Handle,
+    output: Output,
+    global: GlobalId,
+    drm_output: DrmOutput<Allocator, Exporter, (), DrmDeviceFd>,
+    /// Set from drawing a frame until the screen shows it.
+    is_waiting: bool,
+}
+
+pub(crate) struct NativeBackend {
+    session: LibSeatSession,
+    card: DrmNode,
+    renderer: GlesRenderer,
+    manager: ScreenManager,
+    scanner: DrmScanner,
+    connections: Vec<Connection>,
+    screen: Option<Screen>,
+    keyboards: Vec<InputDevice>,
+    /// The scale the user asked for.
+    scale: Option<f64>,
+    /// False while another virtual terminal is shown.
+    is_active: bool,
+}
+
+impl NativeBackend {
+    /// Takes over the screen and the input devices of the seat this session belongs to.
+    pub fn start(state: &mut Compositor, scale: Option<f64>) -> Result<(), StartError> {
+        let (mut session, session_events) = LibSeatSession::new()
+            .map_err(|error| StartError::new("take over the screen, which needs a login on this terminal", error))?;
+        let seat = session.seat();
+        let udev = UdevBackend::new(&seat).map_err(|error| StartError::new("watch graphics cards", error))?;
+        let graphics =
+            open_card(&mut session, &seat).map_err(|error| StartError::new("use the graphics card", error))?;
+        let mut libinput = Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(session.clone().into());
+        libinput
+            .udev_assign_seat(&seat)
+            .map_err(|()| StartError::new("open the input devices", "the seat was refused"))?;
+        let input = LibinputInputBackend::new(libinput.clone());
+
+        share_graphics(state, &graphics.renderer, Some(graphics.render_node));
+        let device = graphics.manager.device().device_fd().clone();
+        if supports_syncobj_eventfd(&device) {
+            state.protocols.syncobj = Some(DrmSyncobjState::new::<Compositor>(&state.display, device));
+        }
+        state.cursor_pictures = Some(CursorPictures::load());
+        state.backend = Some(Backend::Native(Box::new(Self {
+            session,
+            card: graphics.card,
+            renderer: graphics.renderer,
+            manager: graphics.manager,
+            scanner: DrmScanner::new(),
+            connections: Vec::new(),
+            screen: None,
+            keyboards: Vec::new(),
+            scale,
+            is_active: true,
+        })));
+
+        let watch = |error: &dyn std::fmt::Display| StartError::new("watch the screen and input devices", error);
+        state
+            .handle
+            .insert_source(graphics.events, |event, _, state| state.screen_event(event))
+            .map_err(|error| watch(&error))?;
+        state
+            .handle
+            .insert_source(input, |event, (), state| state.device_event(event))
+            .map_err(|error| watch(&error))?;
+        state
+            .handle
+            .insert_source(session_events, move |event, (), state| match event {
+                SessionEvent::PauseSession => {
+                    libinput.suspend();
+                    state.with_native(|_, native| native.pause());
+                }
+                SessionEvent::ActivateSession => {
+                    if libinput.resume().is_err() {
+                        error!("Could not open the input devices again");
+                    }
+                    state.with_native(|state, native| native.resume(state));
+                }
+            })
+            .map_err(|error| watch(&error))?;
+        state
+            .handle
+            .insert_source(udev, |event, _, state| state.card_event(event))
+            .map_err(|error| watch(&error))?;
+        state.with_native(|state, native| native.find_screens(state));
+        Ok(())
+    }
+
+    pub fn renderer(&mut self) -> &mut GlesRenderer {
+        &mut self.renderer
+    }
+
+    pub fn switch_terminal(&mut self, number: i32) {
+        if let Err(error) = self.session.change_vt(number) {
+            warn!(%error, number, "Could not switch the virtual terminal");
+        }
+    }
+
+    pub fn show_leds(&mut self, leds: LedState) {
+        for keyboard in &mut self.keyboards {
+            keyboard.led_update(leds.into());
+        }
+    }
+
+    fn pause(&mut self) {
+        self.is_active = false;
+        self.manager.pause();
+    }
+
+    fn resume(&mut self, state: &mut Compositor) {
+        self.is_active = true;
+        if let Err(error) = self.manager.lock().activate(false) {
+            error!(%error, "Could not use the screen again");
+        }
+        if let Some(screen) = &mut self.screen {
+            // The frame that was on its way when the session paused never arrives.
+            screen.is_waiting = false;
+        }
+        // Screens may have been changed while another terminal was shown.
+        self.find_screens(state);
+        state.queue_redraw();
+    }
+
+    /// Draws a frame when something changed and the screen shows the last one.
+    pub fn draw(&mut self, state: &mut Compositor) {
+        let Some(screen) = &mut self.screen else {
+            return;
+        };
+        if !self.is_active || screen.is_waiting || !state.input.needs_redraw {
+            return;
+        }
+        state.input.needs_redraw = false;
+        screen.is_waiting = true;
+        let has_new_frame = draw_frame(state, screen, &mut self.renderer).unwrap_or_else(|error| {
+            warn!(%error, "Could not draw a frame, trying again");
+            screen.drm_output.reset_buffers();
+            state.queue_redraw();
+            false
+        });
+        if !has_new_frame {
+            // Without a frame the screen reports nothing, so a timer sets the pace.
+            wait_one_frame(state, screen);
+        }
+        state.send_frames(&screen.output);
+        if state.is_shell_animating() {
+            state.queue_redraw();
+        }
+    }
+
+    /// Records that the screen shows its last frame.
+    fn frame_shown(&mut self, crtc: crtc::Handle) {
+        let Some(screen) = self.screen.as_mut().filter(|screen| screen.crtc == crtc) else {
+            return;
+        };
+        screen.is_waiting = false;
+        if let Err(error) = screen.drm_output.frame_submitted() {
+            warn!(%error, "A frame was not shown");
+        }
+    }
+
+    /// Looks for screens that were connected or disconnected and keeps the desktop on one of them.
+    fn find_screens(&mut self, state: &mut Compositor) {
+        match self.scanner.scan_connectors(self.manager.device()) {
+            Ok(events) => {
+                for event in events {
+                    self.connection_changed(event);
+                }
+            }
+            Err(error) => warn!(%error, "Could not look for screens"),
+        }
+        let is_connected = |screen: &Screen| self.connections.iter().any(|known| known.crtc == screen.crtc);
+        if self.screen.as_ref().is_some_and(is_connected) {
+            return;
+        }
+        if let Some(screen) = self.screen.take() {
+            info!(name = screen.output.name(), "Screen disconnected");
+            state.display.remove_global::<Compositor>(screen.global);
+        }
+        for index in 0..self.connections.len() {
+            match self.open_screen(state, index) {
+                Ok(screen) => {
+                    // The output stays known after its screen is gone, so windows keep their places.
+                    state.output = Some(screen.output.clone());
+                    self.screen = Some(screen);
+                    state.screen_changed();
+                    state.center_pointer();
+                    return;
+                }
+                Err(error) => error!(%error, "Could not use a screen"),
+            }
+        }
+        warn!("No screen is connected");
+    }
+
+    fn connection_changed(&mut self, event: DrmScanEvent) {
+        match event {
+            DrmScanEvent::Connected {
+                connector,
+                crtc: Some(crtc),
+            } => self.connections.push(Connection { connector, crtc }),
+            DrmScanEvent::Connected { connector, crtc: None } => {
+                warn!(
+                    name = connector_name(&connector),
+                    "The graphics card cannot drive another screen"
+                );
+            }
+            DrmScanEvent::Changed { connector, .. } => {
+                let known = self
+                    .connections
+                    .iter_mut()
+                    .find(|known| known.connector.handle() == connector.handle());
+                if let Some(known) = known {
+                    known.connector = connector;
+                }
+            }
+            DrmScanEvent::Disconnected { connector, .. } => {
+                self.connections
+                    .retain(|known| known.connector.handle() != connector.handle());
+            }
+        }
+    }
+
+    fn open_screen(&mut self, state: &Compositor, index: usize) -> Result<Screen, AnyError> {
+        let Connection { connector, crtc } = &self.connections[index];
+        let name = connector_name(connector);
+        let drm_mode = preferred_mode(connector.modes()).ok_or("the screen has no picture sizes")?;
+        let mode = Mode::from(drm_mode);
+        let size_mm = connector.size().unwrap_or((0, 0));
+        let properties = PhysicalProperties {
+            size: (size_mm.0 as i32, size_mm.1 as i32).into(),
+            subpixel: connector.subpixel().into(),
+            make: "Unknown".into(),
+            model: "Unknown".into(),
+            serial_number: String::new(),
+        };
+        let output = Output::new(name.clone(), properties);
+        let scale = self.scale.unwrap_or_else(|| automatic_scale(mode, size_mm.0));
+        output.set_preferred(mode);
+        output.change_current_state(Some(mode), None, Some(Scale::Fractional(scale)), Some((0, 0).into()));
+
+        let device = self.manager.device();
+        let mut planes = device.planes(crtc)?;
+        if device.get_driver()?.name().to_string_lossy().contains("nvidia") {
+            // The NVIDIA driver shows overlay planes incorrectly.
+            planes.overlay.clear();
+        }
+        let drm_output = self
+            .manager
+            .lock()
+            .initialize_output::<_, SceneElement>(
+                *crtc,
+                drm_mode,
+                &[connector.handle()],
+                &output,
+                Some(planes),
+                &mut self.renderer,
+                &DrmOutputRenderElements::default(),
+            )
+            .map_err(|error| error.to_string())?;
+        info!(
+            name,
+            width = mode.size.w,
+            height = mode.size.h,
+            scale,
+            "Screen connected"
+        );
+        let global = output.create_global::<Compositor>(&state.display);
+        Ok(Screen {
+            crtc: *crtc,
+            output,
+            global,
+            drm_output,
+            is_waiting: false,
+        })
+    }
+}
+
+/// An open graphics card and what is needed to draw with it.
+struct Graphics {
+    card: DrmNode,
+    render_node: DrmNode,
+    renderer: GlesRenderer,
+    manager: ScreenManager,
+    events: smithay::backend::drm::DrmDeviceNotifier,
+}
+
+/// Opens the main graphics card, or the first one that works.
+fn open_card(session: &mut LibSeatSession, seat: &str) -> Result<Graphics, AnyError> {
+    let mut paths = all_gpus(seat)?;
+    if let Some(primary) = primary_gpu(seat)? {
+        paths.retain(|path| *path != primary);
+        paths.insert(0, primary);
+    }
+    let mut last_error = AnyError::from("no graphics card was found");
+    for path in paths {
+        match prepare_card(session, &path) {
+            Ok(graphics) => return Ok(graphics),
+            Err(error) => {
+                warn!(%error, ?path, "Skipped a graphics card");
+                last_error = error;
+            }
+        }
+    }
+    Err(last_error)
+}
+
+#[expect(unsafe_code, reason = "drawing contexts are created from raw handles")]
+fn prepare_card(session: &mut LibSeatSession, path: &Path) -> Result<Graphics, AnyError> {
+    let card = DrmNode::from_path(path)?;
+    let flags = OFlags::RDWR | OFlags::CLOEXEC | OFlags::NOCTTY | OFlags::NONBLOCK;
+    let file = DrmDeviceFd::new(DeviceFd::from(session.open(path, flags)?));
+    let (device, events) = DrmDevice::new(file.clone(), true)?;
+    let gbm = GbmDevice::new(file)?;
+    // SAFETY: the display keeps its own handle to the open card.
+    let display = unsafe { EGLDisplay::new(gbm.clone())? };
+    let drawing_device = EGLDevice::device_for_display(&display)?;
+    if drawing_device.is_software() {
+        warn!("This card has no hardware drawing, so the processor draws the desktop");
+    }
+    let render_node = drawing_device
+        .try_get_render_node()
+        .ok()
+        .flatten()
+        .or_else(|| card.node_with_type(NodeType::Render).and_then(Result::ok))
+        .unwrap_or(card);
+    let context = EGLContext::new_with_priority(&display, ContextPriority::High)?;
+    let formats = context.dmabuf_render_formats().clone();
+    // SAFETY: the context is new and only this renderer uses it.
+    let renderer = unsafe { GlesRenderer::new(context)? };
+    let allocator = GbmAllocator::new(gbm.clone(), GbmBufferFlags::RENDERING | GbmBufferFlags::SCANOUT);
+    let exporter = GbmFramebufferExporter::new(gbm.clone(), Some(render_node).into());
+    info!(%card, %render_node, "Using this graphics card");
+    Ok(Graphics {
+        card,
+        render_node,
+        renderer,
+        manager: DrmOutputManager::new(device, allocator, exporter, Some(gbm), COLOR_FORMATS, formats),
+        events,
+    })
+}
+
+/// Draws the desktop and returns whether the screen has something new to show.
+fn draw_frame(state: &mut Compositor, screen: &mut Screen, renderer: &mut GlesRenderer) -> Result<bool, AnyError> {
+    let scale = screen.output.current_scale().fractional_scale();
+    let elements = state.scene(renderer, scale);
+    // Overlay planes stay unused because a window can be on the screen twice in the overview.
+    let flags = FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
+    let frame = screen
+        .drm_output
+        .render_frame(renderer, &elements, BACKDROP, flags)
+        .map_err(|error| error.to_string())?;
+    if frame.needs_sync()
+        && let PrimaryPlaneElement::Swapchain(element) = &frame.primary_element
+    {
+        element.sync.wait()?;
+    }
+    if frame.is_empty {
+        return Ok(false);
+    }
+    screen.drm_output.queue_frame(()).map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
+fn wait_one_frame(state: &Compositor, screen: &mut Screen) {
+    let refresh_mhz = screen
+        .output
+        .current_mode()
+        .map_or(DEFAULT_REFRESH_MHZ, |mode| mode.refresh.max(1));
+    let frame_time = Duration::from_secs_f64(MILLIHERTZ_PER_HERTZ / f64::from(refresh_mhz));
+    let timer = state
+        .handle
+        .insert_source(Timer::from_duration(frame_time), |_, (), state| {
+            if let Some(Backend::Native(native)) = &mut state.backend
+                && let Some(screen) = &mut native.screen
+            {
+                screen.is_waiting = false;
+            }
+            TimeoutAction::Drop
+        });
+    if let Err(error) = timer {
+        error!(%error, "Could not schedule the next frame");
+        screen.is_waiting = false;
+    }
+}
+
+fn connector_name(connector: &connector::Info) -> String {
+    format!("{}-{}", connector.interface().as_str(), connector.interface_id())
+}
+
+fn preferred_mode(modes: &[DrmMode]) -> Option<DrmMode> {
+    modes
+        .iter()
+        .find(|mode| mode.mode_type().contains(ModeTypeFlags::PREFERRED))
+        .or_else(|| modes.first())
+        .copied()
+}
+
+/// Picks a scale that keeps text readable on dense screens.
+fn automatic_scale(mode: Mode, width_mm: u32) -> f64 {
+    if width_mm == 0 {
+        return 1.0;
+    }
+    let dpi = f64::from(mode.size.w) / (f64::from(width_mm) / MILLIMETERS_PER_INCH);
+    let steps = (dpi / COMFORTABLE_DPI / SCALE_STEP).round();
+    (steps * SCALE_STEP).clamp(1.0, MAX_AUTOMATIC_SCALE)
+}
+
+impl Compositor {
+    /// Calls the backend, which may change the compositor while it runs.
+    pub(crate) fn with_native(&mut self, call: impl FnOnce(&mut Compositor, &mut NativeBackend)) {
+        match self.backend.take() {
+            Some(Backend::Native(mut native)) => {
+                call(self, &mut native);
+                self.backend = Some(Backend::Native(native));
+            }
+            other => self.backend = other,
+        }
+    }
+
+    fn screen_event(&mut self, event: DrmEvent) {
+        match event {
+            DrmEvent::VBlank(crtc) => self.with_native(|_, native| native.frame_shown(crtc)),
+            DrmEvent::Error(error) => error!(%error, "The graphics card reported an error"),
+        }
+    }
+
+    fn card_event(&mut self, event: UdevEvent) {
+        match event {
+            UdevEvent::Changed { device_id } => self.with_native(|state, native| {
+                if native.card.dev_id() == device_id && native.is_active {
+                    native.find_screens(state);
+                }
+            }),
+            UdevEvent::Removed { device_id } => self.with_native(|state, native| {
+                if native.card.dev_id() == device_id {
+                    error!("The graphics card is gone, so the desktop ends");
+                    state.quit();
+                }
+            }),
+            UdevEvent::Added { .. } => {}
+        }
+    }
+
+    fn device_event(&mut self, event: InputEvent<LibinputInputBackend>) {
+        match event {
+            InputEvent::DeviceAdded { device } => self.with_native(|state, native| {
+                native.device_added(device, state.keyboard.led_state());
+            }),
+            InputEvent::DeviceRemoved { device } => self.with_native(|_, native| {
+                native.keyboards.retain(|known| *known != device);
+            }),
+            other => self.process_input(other),
+        }
+    }
+}
+
+impl NativeBackend {
+    fn device_added(&mut self, mut device: InputDevice, leds: LedState) {
+        if device.config_tap_finger_count() > 0
+            && let Err(error) = device.config_tap_set_enabled(true)
+        {
+            warn!(?error, "Could not turn on tapping for a touchpad");
+        }
+        if device.has_capability(DeviceCapability::Keyboard) {
+            device.led_update(leds.into());
+            self.keyboards.push(device);
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scale(width_px: i32, width_mm: u32) -> f64 {
+        let mode = Mode {
+            size: (width_px, 1080).into(),
+            refresh: DEFAULT_REFRESH_MHZ,
+        };
+        automatic_scale(mode, width_mm)
+    }
+
+    #[test]
+    fn dense_screens_are_scaled_up() {
+        assert_eq!(scale(1920, 527), 1.0, "24 inch full HD");
+        assert_eq!(scale(1920, 309), 1.25, "14 inch full HD");
+        assert_eq!(scale(3840, 344), 2.25, "15 inch 4K");
+        assert_eq!(scale(1920, 0), 1.0, "projector without a size");
+    }
+}

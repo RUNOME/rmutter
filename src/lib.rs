@@ -11,6 +11,7 @@ pub use smithay::{
 };
 
 pub use crate::{
+    backends::Display,
     compositor::{Actor, Texture},
     core::{
         input::MouseButton,

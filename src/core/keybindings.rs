@@ -32,10 +32,26 @@ pub(crate) enum Shortcut {
     Restore,
     SwitchWorkspace(Step),
     MoveToWorkspace(Step),
+    /// Shows another virtual terminal, counted from one.
+    SwitchTerminal(i32),
+}
+
+/// Returns the virtual terminal that a key held with Ctrl and Alt stands for.
+fn terminal(typed: Keysym) -> Option<i32> {
+    let first = Keysym::XF86_Switch_VT_1.raw();
+    let last = Keysym::XF86_Switch_VT_12.raw();
+    (first..=last)
+        .contains(&typed.raw())
+        .then(|| (typed.raw() - first) as i32 + 1)
 }
 
 /// Returns what a key press means to the desktop.
-pub(crate) fn shortcut(modifiers: &ModifiersState, key: Keysym) -> Option<Shortcut> {
+///
+/// The typed key depends on the modifiers while the other one does not.
+pub(crate) fn shortcut(modifiers: &ModifiersState, typed: Keysym, key: Keysym) -> Option<Shortcut> {
+    if let Some(number) = terminal(typed) {
+        return Some(Shortcut::SwitchTerminal(number));
+    }
     let is_tab = matches!(key, Keysym::Tab | Keysym::ISO_Left_Tab);
     if is_tab && (modifiers.alt || modifiers.logo) {
         let is_backward = modifiers.shift;
@@ -81,26 +97,33 @@ fn super_shortcut(modifiers: &ModifiersState, key: Keysym) -> Option<Shortcut> {
 mod tests {
     use super::*;
 
-    fn held(logo: bool, alt: bool, ctrl: bool, shift: bool) -> ModifiersState {
-        ModifiersState {
+    fn press(logo: bool, alt: bool, ctrl: bool, shift: bool, key: Keysym) -> Option<Shortcut> {
+        let modifiers = ModifiersState {
             logo,
             alt,
             ctrl,
             shift,
             ..ModifiersState::default()
-        }
+        };
+        shortcut(&modifiers, key, key)
+    }
+
+    #[test]
+    fn function_keys_switch_terminals() {
+        let third = press(false, true, true, false, Keysym::XF86_Switch_VT_3);
+        assert_eq!(third, Some(Shortcut::SwitchTerminal(3)));
     }
 
     #[test]
     fn typing_is_never_a_shortcut() {
         for key in [Keysym::a, Keysym::Tab, Keysym::Left, Keysym::F4] {
-            assert_eq!(shortcut(&held(false, false, false, false), key), None);
+            assert_eq!(press(false, false, false, false, key), None);
         }
     }
 
     #[test]
     fn shift_reverses_the_window_switcher() {
-        let action = shortcut(&held(false, true, false, true), Keysym::ISO_Left_Tab);
+        let action = press(false, true, false, true, Keysym::ISO_Left_Tab);
         let expected = ShellAction::SwitchWindows { is_backward: true };
         assert_eq!(action, Some(Shortcut::Shell(expected)));
     }
@@ -109,11 +132,11 @@ mod tests {
     fn shift_takes_the_window_to_the_next_workspace() {
         let next = Keysym::Page_Down;
         assert_eq!(
-            shortcut(&held(true, false, false, false), next),
+            press(true, false, false, false, next),
             Some(Shortcut::SwitchWorkspace(Step::Next))
         );
         assert_eq!(
-            shortcut(&held(true, false, false, true), next),
+            press(true, false, false, true, next),
             Some(Shortcut::MoveToWorkspace(Step::Next))
         );
     }
