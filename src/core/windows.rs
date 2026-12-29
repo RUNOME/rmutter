@@ -87,15 +87,38 @@ impl Compositor {
         })
     }
 
-    /// Returns the window that an X11 dialog belongs to.
-    fn x11_parent(&self, id: WindowId) -> Option<&ManagedWindow> {
-        let parent = self.window(id)?.window.x11_surface()?.is_transient_for()?;
+    /// Returns the window that a dialog belongs to.
+    fn parent_of(&self, id: WindowId) -> Option<&ManagedWindow> {
+        let child = &self.window(id)?.window;
+        if let Some(toplevel) = child.toplevel() {
+            return self.window(self.window_of(&toplevel.parent()?)?);
+        }
+        let parent = child.x11_surface()?.is_transient_for()?;
         self.windows().find(|managed| {
             managed
                 .window
                 .x11_surface()
                 .is_some_and(|surface| surface.window_id() == parent)
         })
+    }
+
+    /// Puts a window in front of the others, with its dialogs in front of it.
+    fn raise(&mut self, id: WindowId) {
+        let Some(index) = self.windows.iter().position(|managed| managed.id == id) else {
+            return;
+        };
+        let managed = self.windows.remove(index);
+        self.windows.push(managed);
+        let is_dialog = |other: &WindowId| self.parent_of(*other).is_some_and(|parent| parent.id == id);
+        let dialogs: Vec<WindowId> = self
+            .windows
+            .iter()
+            .map(|managed| managed.id)
+            .filter(is_dialog)
+            .collect();
+        for dialog in dialogs {
+            self.raise(dialog);
+        }
     }
 
     pub(crate) fn add_window(&mut self, window: Window) {
@@ -128,7 +151,7 @@ impl Compositor {
 
     /// Shows a window that drew its first picture.
     pub(crate) fn map_window(&mut self, id: WindowId) {
-        let parent = self.x11_parent(id);
+        let parent = self.parent_of(id);
         let is_placed = |managed: &&ManagedWindow| managed.placement != Placement::Floating;
         // A window that fills a screen already has the size of the one it was asked to open on.
         let screen = match parent.or_else(|| self.window(id).filter(is_placed)) {
@@ -258,10 +281,7 @@ impl Compositor {
             self.tidy_workspaces();
             self.workspace_changed();
         }
-        if let Some(index) = self.windows.iter().position(|managed| managed.id == id) {
-            let managed = self.windows.remove(index);
-            self.windows.push(managed);
-        }
+        self.raise(id);
         self.set_focus(Some(id));
         self.refresh_pointer();
     }
@@ -302,6 +322,7 @@ impl Compositor {
             .and_then(ManagedWindow::keyboard_focus);
         let keyboard = self.keyboard.clone();
         keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
+        self.update_pointer_hold();
         self.queue_redraw();
     }
 

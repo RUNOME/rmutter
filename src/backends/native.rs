@@ -572,6 +572,9 @@ impl Compositor {
     fn device_event(&mut self, event: InputEvent<LibinputInputBackend>) {
         match event {
             InputEvent::DeviceAdded { device } => self.with_native(|state, native| {
+                if device.has_capability(DeviceCapability::Touch) && state.seat.get_touch().is_none() {
+                    state.seat.add_touch();
+                }
                 native.device_added(device, state.keyboard.led_state(), &state.preferences);
             }),
             InputEvent::DeviceRemoved { device } => self.with_native(|_, native| {

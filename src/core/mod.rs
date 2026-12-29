@@ -3,14 +3,17 @@
 pub mod capture;
 pub mod drag;
 pub mod frame;
+mod gestures;
 pub mod input;
 pub mod keybindings;
 mod lock;
 pub mod placement;
+mod pointer_hold;
 pub mod preferences;
 pub(crate) mod screens;
 pub mod shell;
 pub mod state;
+mod touch;
 pub mod window;
 pub mod windows;
 pub mod workspaces;

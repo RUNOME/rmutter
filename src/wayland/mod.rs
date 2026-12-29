@@ -16,12 +16,16 @@ use smithay::{
         fractional_scale::FractionalScaleManagerState,
         idle_inhibit::IdleInhibitManagerState,
         output::OutputManagerState,
+        pointer_constraints::PointerConstraintsState,
+        pointer_gestures::PointerGesturesState,
+        relative_pointer::RelativePointerManagerState,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
         shell::xdg::XdgShellState,
         shm::ShmState,
         single_pixel_buffer::SinglePixelBufferState,
         viewporter::ViewporterState,
         xdg_activation::XdgActivationState,
+        xdg_foreign::{XdgForeignHandler, XdgForeignState},
         xwayland_shell::XWaylandShellState,
     },
 };
@@ -38,6 +42,7 @@ pub(crate) struct Protocols {
     /// Lets programs say when their pictures are finished, if the graphics card supports it.
     pub syncobj: Option<DrmSyncobjState>,
     pub xdg_activation: XdgActivationState,
+    pub xdg_foreign: XdgForeignState,
     pub xdg_shell: XdgShellState,
     pub xwayland_shell: XWaylandShellState,
 }
@@ -48,6 +53,9 @@ impl Protocols {
         FractionalScaleManagerState::new::<Compositor>(display);
         IdleInhibitManagerState::new::<Compositor>(display);
         OutputManagerState::new_with_xdg_output::<Compositor>(display);
+        PointerConstraintsState::new::<Compositor>(display);
+        PointerGesturesState::new::<Compositor>(display);
+        RelativePointerManagerState::new::<Compositor>(display);
         SinglePixelBufferState::new::<Compositor>(display);
         ViewporterState::new::<Compositor>(display);
         Self {
@@ -59,9 +67,17 @@ impl Protocols {
             shm: ShmState::new::<Compositor>(display, Vec::new()),
             syncobj: None,
             xdg_activation: XdgActivationState::new::<Compositor>(display),
+            xdg_foreign: XdgForeignState::new::<Compositor>(display),
             xdg_shell: XdgShellState::new::<Compositor>(display),
             xwayland_shell: XWaylandShellState::new::<Compositor>(display),
         }
+    }
+}
+
+/// Lets a dialog of one program belong to a window of another one.
+impl XdgForeignHandler for Compositor {
+    fn xdg_foreign_state(&mut self) -> &mut XdgForeignState {
+        &mut self.protocols.xdg_foreign
     }
 }
 

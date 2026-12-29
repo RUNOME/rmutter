@@ -8,7 +8,7 @@ use std::{
 use smithay::{
     backend::input::{
         AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent, InputTime, KeyState,
-        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent,
+        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, PointerMotionEvent, TouchEvent, TouchSlot,
     },
     input::{
         keyboard::{FilterResult, Keycode, Keysym, KeysymHandle, ModifiersState},
@@ -20,6 +20,7 @@ use smithay::{
             timer::{TimeoutAction, Timer},
         },
         wayland_protocols::xdg::shell::server::xdg_toplevel::State as ToplevelFlag,
+        wayland_server::protocol::wl_surface::WlSurface,
     },
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size},
 };
@@ -31,6 +32,7 @@ use super::{
     keybindings::{ShellAction, Shortcut, shortcut},
     lock::works_locked,
     placement::{placed_area, snap_target},
+    pointer_hold::Push,
     shell::KeyPress,
     state::Compositor,
     window::{Placement, ResizeAnchor, WindowId},
@@ -38,7 +40,7 @@ use super::{
 };
 
 /// Codes of mouse buttons in Linux input events.
-const BUTTON_LEFT: u32 = 0x110;
+pub(super) const BUTTON_LEFT: u32 = 0x110;
 const BUTTON_RIGHT: u32 = 0x111;
 const BUTTON_MIDDLE: u32 = 0x112;
 /// One wheel notch in high resolution scroll units.
@@ -92,6 +94,14 @@ pub(crate) struct InputState {
     repeat: Option<(Keycode, RegistrationToken)>,
     /// Where a window lands if it is dropped now.
     pub snap: Option<Placement>,
+    /// Where a program that locked the pointer shows its own one.
+    pub pointer_hint: Option<(WlSurface, Point<f64, Logical>)>,
+    /// The last place from a device that reports places instead of movements.
+    last_place: Option<Point<f64, Logical>>,
+    /// The finger that is used as a mouse.
+    pub pointing_finger: Option<TouchSlot>,
+    /// How far the fingers went that swipe over the desktop.
+    pub swipe: Option<Point<f64, Logical>>,
 }
 
 impl Default for InputState {
@@ -108,6 +118,10 @@ impl Default for InputState {
             title_click: None,
             repeat: None,
             snap: None,
+            pointer_hint: None,
+            last_place: None,
+            pointing_finger: None,
+            swipe: None,
         }
     }
 }
@@ -147,18 +161,34 @@ impl Compositor {
         match event {
             InputEvent::Keyboard { event } => self.key_changed(event.key_code(), event.state(), event.time()),
             InputEvent::PointerMotion { event } => {
-                let position = self.on_screen(self.pointer.current_location() + event.delta());
-                self.pointer_moved(position, event.time());
+                let push = Push {
+                    delta: event.delta(),
+                    delta_raw: event.delta_unaccel(),
+                    time: event.time(),
+                };
+                let wanted = self.on_screen(self.pointer.current_location() + push.delta);
+                self.pointer_pushed(push, wanted);
             }
             InputEvent::PointerMotionAbsolute { event } => {
-                let position = event.position_transformed(self.screen().size);
-                self.pointer_moved(position, event.time());
+                let place = event.position_transformed(self.screen().size);
+                let delta = place - self.input.last_place.replace(place).unwrap_or(place);
+                let push = Push {
+                    delta,
+                    delta_raw: delta,
+                    time: event.time(),
+                };
+                self.pointer_pushed(push, place);
             }
             InputEvent::PointerButton { event } => {
                 self.button_changed(event.button_code(), event.state(), event.time());
             }
             InputEvent::PointerAxis { event } => self.scrolled::<B>(&event),
-            _ => {}
+            InputEvent::TouchDown { event } => self.touch_down::<B>(&event),
+            InputEvent::TouchMotion { event } => self.touch_moved::<B>(&event),
+            InputEvent::TouchUp { event } => self.touch_up(event.slot(), event.time()),
+            InputEvent::TouchFrame { .. } => self.touch_frame(),
+            InputEvent::TouchCancel { .. } => self.touch_cancelled(),
+            other => self.follow_gesture(other),
         }
     }
 
@@ -274,7 +304,7 @@ impl Compositor {
             .insert_idle(move |state| state.run_shortcut(Shortcut::Shell(action)));
     }
 
-    fn run_shortcut(&mut self, shortcut: Shortcut) {
+    pub(super) fn run_shortcut(&mut self, shortcut: Shortcut) {
         if self.is_locked && !works_locked(shortcut) {
             return;
         }
@@ -310,10 +340,7 @@ impl Compositor {
             self.send_motion(position, None, time);
             return;
         }
-        let is_on_shell = !self.pointer.is_grabbed()
-            && self
-                .with_shell(|shell, compositor| shell.pointer_moved(compositor, to_shell_point(position)))
-                .unwrap_or(false);
+        let is_on_shell = !self.pointer.is_grabbed() && self.is_shell_at(position);
         let hit = if is_on_shell { None } else { self.hit_at(position) };
         self.input.hovered_frame = match hit {
             Some(Hit::Frame(id, part)) if !self.pointer.is_grabbed() => Some((id, part)),
@@ -331,9 +358,16 @@ impl Compositor {
             self.cursor = CursorImageStatus::Named(icon);
         }
         self.send_motion(position, focus, time);
+        self.update_pointer_hold();
     }
 
-    fn button_changed(&mut self, code: u32, state: ButtonState, time: InputTime) {
+    /// Tells the shell where the pointer is and returns whether something of the shell is there.
+    pub(super) fn is_shell_at(&mut self, position: Point<f64, Logical>) -> bool {
+        self.with_shell(|shell, compositor| shell.pointer_moved(compositor, to_shell_point(position)))
+            .unwrap_or(false)
+    }
+
+    pub(super) fn button_changed(&mut self, code: u32, state: ButtonState, time: InputTime) {
         self.input.is_super_alone = false;
         self.queue_redraw();
         let is_pressed = state == ButtonState::Pressed;

@@ -1,0 +1,83 @@
+//! Touch screens, where the desktop itself is used as if the finger were a mouse.
+
+use smithay::{
+    backend::input::{AbsolutePositionEvent, ButtonState, Event, InputBackend, InputTime, TouchEvent, TouchSlot},
+    input::touch::{DownEvent, MotionEvent, UpEvent},
+    utils::{Logical, Point, SERIAL_COUNTER},
+};
+
+use super::{input::BUTTON_LEFT, state::Compositor, windows::Hit};
+
+impl Compositor {
+    /// Returns where a finger is, which is always on the main screen.
+    fn touched_place<B: InputBackend>(&self, event: &impl AbsolutePositionEvent<B>) -> Point<f64, Logical> {
+        event.position_transformed(self.screen().size)
+    }
+
+    /// Returns whether a finger moves the pointer now.
+    fn is_pointing(&self, slot: TouchSlot) -> bool {
+        self.input.pointing_finger == Some(slot)
+    }
+
+    pub(crate) fn touch_down<B: InputBackend>(&mut self, event: &B::TouchDownEvent) {
+        let (place, slot, time) = (self.touched_place::<B>(event), event.slot(), event.time());
+        let hit = self.hit_at(place);
+        if let (Some(Hit::Surface(id, surface, origin)), Some(touch)) = (hit, self.seat.get_touch())
+            && !self.is_shell_at(place)
+            // Menus of programs and of the desktop close only for a press of the pointer.
+            && !self.pointer.is_grabbed()
+        {
+            self.activate_window(id);
+            let down = DownEvent {
+                slot,
+                location: place,
+                serial: SERIAL_COUNTER.next_serial(),
+                time,
+            };
+            touch.down(self, Some((surface, origin)), &down);
+        } else if self.input.pointing_finger.is_none() {
+            self.input.pointing_finger = Some(slot);
+            self.pointer_moved(place, time);
+            self.button_changed(BUTTON_LEFT, ButtonState::Pressed, time);
+        }
+    }
+
+    pub(crate) fn touch_moved<B: InputBackend>(&mut self, event: &B::TouchMotionEvent) {
+        let (place, slot, time) = (self.touched_place::<B>(event), event.slot(), event.time());
+        if self.is_pointing(slot) {
+            self.pointer_moved(place, time);
+        } else if let Some(touch) = self.seat.get_touch() {
+            let motion = MotionEvent {
+                slot,
+                location: place,
+                time,
+            };
+            touch.motion(self, None, &motion);
+        }
+    }
+
+    pub(crate) fn touch_up(&mut self, slot: TouchSlot, time: InputTime) {
+        if self.is_pointing(slot) {
+            self.input.pointing_finger = None;
+            self.button_changed(BUTTON_LEFT, ButtonState::Released, time);
+        } else if let Some(touch) = self.seat.get_touch() {
+            let serial = SERIAL_COUNTER.next_serial();
+            touch.up(self, &UpEvent { slot, serial, time });
+        }
+    }
+
+    pub(crate) fn touch_frame(&mut self) {
+        if let Some(touch) = self.seat.get_touch() {
+            touch.frame(self);
+        }
+    }
+
+    pub(crate) fn touch_cancelled(&mut self) {
+        if self.input.pointing_finger.take().is_some() {
+            self.button_changed(BUTTON_LEFT, ButtonState::Released, InputTime::now());
+        }
+        if let Some(touch) = self.seat.get_touch() {
+            touch.cancel(self);
+        }
+    }
+}

@@ -25,7 +25,6 @@ use smithay::{
         drm_syncobj::{DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState},
         fractional_scale::FractionalScaleHandler,
         output::OutputHandler,
-        pointer_constraints::PointerConstraintsHandler,
         seat::WaylandFocus,
         selection::{data_device::set_data_device_focus, primary_selection::set_primary_focus},
         shm::{ShmHandler, ShmState},
@@ -217,7 +216,5 @@ impl DrmSyncobjHandler for Compositor {
 impl TabletSeatHandler for Compositor {
     type ToolFocus = WlSurface;
 }
-
-impl PointerConstraintsHandler for Compositor {}
 
 impl OutputHandler for Compositor {}
