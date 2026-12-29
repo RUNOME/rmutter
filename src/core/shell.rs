@@ -73,6 +73,6 @@ pub trait Shell {
         true
     }
 
-    /// Receives the picture that was asked for with [`Compositor::take_picture`].
-    fn picture_taken(&mut self, _compositor: &mut Compositor, _picture: Picture) {}
+    /// Receives the picture that was asked for with [`Compositor::take_picture`], or nothing when that failed.
+    fn picture_taken(&mut self, _compositor: &mut Compositor, _picture: Option<Picture>) {}
 }

@@ -40,12 +40,10 @@ impl Compositor {
             };
             let picture = state.draw_picture(backend.renderer(), position);
             state.backend = Some(backend);
-            match picture {
-                Ok(picture) => {
-                    state.with_shell(|shell, compositor| shell.picture_taken(compositor, picture));
-                }
-                Err(error) => warn!(%error, "Could not take a picture of the screen"),
+            if let Err(error) = &picture {
+                warn!(%error, "Could not take a picture of the screen");
             }
+            state.with_shell(|shell, compositor| shell.picture_taken(compositor, picture.ok()));
             state.queue_redraw();
         });
     }
