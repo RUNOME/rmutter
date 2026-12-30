@@ -59,11 +59,11 @@ impl NestedBackend {
     pub fn start(state: &mut Compositor) -> Result<(), StartError> {
         let (mut graphics, events) =
             winit::init::<GlesRenderer>().map_err(|error| StartError::new("open a window", error))?;
-        graphics.window().set_title("RNOME");
+        graphics.window().set_title("RUNOME");
         let properties = PhysicalProperties {
             size: (0, 0).into(),
             subpixel: Subpixel::Unknown,
-            make: "RNOME".into(),
+            make: "RUNOME".into(),
             model: "Nested".into(),
             serial_number: String::new(),
         };

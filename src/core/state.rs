@@ -364,7 +364,7 @@ impl Compositor {
             .env_remove("DISPLAY")
             .envs(self.program_variables())
             .env("XDG_SESSION_TYPE", "wayland")
-            .env("XDG_CURRENT_DESKTOP", "RNOME:GNOME");
+            .env("XDG_CURRENT_DESKTOP", "RUNOME:GNOME");
         match change(&mut command).spawn() {
             Ok(child) => self.children.push(child),
             Err(error) => warn!(%error, program, "Could not start a program"),
