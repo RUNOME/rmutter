@@ -12,7 +12,7 @@ use smithay::{
                 AsRenderElements, Kind,
                 memory::{MemoryRenderBuffer, MemoryRenderBufferRenderElement},
                 surface::{WaylandSurfaceRenderElement, render_elements_from_surface_tree},
-                utils::RescaleRenderElement,
+                utils::{CropRenderElement, RescaleRenderElement},
             },
             gles::GlesRenderer,
         },
@@ -98,6 +98,14 @@ render_elements! {
     Texture = MemoryRenderBufferRenderElement<GlesRenderer>,
 }
 
+render_elements! {
+    /// Something on the screen, which the magnifier may have made larger.
+    pub(crate) FrameElement<=GlesRenderer>;
+    Whole = RescaleRenderElement<SceneElement>,
+    /// Something on a screen that shows the picture of a main screen with another shape.
+    Cropped = CropRenderElement<RescaleRenderElement<SceneElement>>,
+}
+
 /// Sizes that differ less than this are drawn without scaling, which keeps text sharp.
 const SCALE_TOLERANCE: f64 = 0.002;
 
@@ -139,6 +147,34 @@ impl Compositor {
         elements
     }
 
+    /// Returns what a screen shows now, which the magnifier enlarges around the pointer.
+    pub(crate) fn frame(&mut self, renderer: &mut GlesRenderer, output: &Output) -> Vec<FrameElement> {
+        let elements = self.scene(renderer, output, true);
+        let area = area_of(output);
+        let pointer = self.pointer.current_location();
+        let is_enlarged = area.to_f64().contains(pointer);
+        let factor = if is_enlarged { self.magnification } else { 1.0 };
+        let view = View {
+            origin: area.loc,
+            scale: output.current_scale().fractional_scale(),
+        };
+        let center = view.place(pointer);
+        let enlarged = elements
+            .into_iter()
+            .map(|element| RescaleRenderElement::from_element(element, center, factor));
+        if !self.mirrors.contains(output) {
+            return enlarged.map(FrameElement::from).collect();
+        }
+        // The margins beside the picture stay black, whatever the desktop has next to the main screen.
+        let main = self.screen();
+        let corner = view.place(main.loc.to_f64());
+        let picture = Rectangle::new(corner, main.size.to_f64().to_physical(view.scale).to_i32_round());
+        enlarged
+            .filter_map(|element| CropRenderElement::from_element(element, view.scale, picture))
+            .map(FrameElement::from)
+            .collect()
+    }
+
     /// Returns everything on one screen, front to back.
     pub(crate) fn scene(
         &mut self,
@@ -159,7 +195,8 @@ impl Compositor {
         if !self.shell_has_keyboard() {
             self.add_x11_popups(renderer, view, &mut elements);
         }
-        let is_main = self.output.as_ref() == Some(output);
+        let is_mirror = self.mirrors.contains(output);
+        let is_main = is_mirror || self.output.as_ref() == Some(output);
         let area = self.seen_by_shell(area);
         let view = View {
             origin: area.loc,
@@ -176,8 +213,11 @@ impl Compositor {
         let actors = self
             .with_shell(|shell, compositor| {
                 if is_main {
-                    let size = rtk::Size::new(area.size.w as f32, area.size.h as f32);
-                    shell.paint(compositor, size, scale as f32)
+                    let size = compositor.screen().size;
+                    let main_scale = compositor.output.as_ref().map(Output::current_scale);
+                    // Mirrors take the pictures of the main screen, because new ones would replace those.
+                    let scale = main_scale.map_or(scale, |scale| scale.fractional_scale());
+                    shell.paint(compositor, rtk::Size::new(size.w as f32, size.h as f32), scale as f32)
                 } else {
                     shell.paint_other_screen(compositor, area, scale as f32)
                 }

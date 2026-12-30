@@ -1,6 +1,7 @@
 //! The Wayland protocols programs can use.
 
 pub(crate) mod data;
+mod decoration;
 mod idle;
 pub(crate) mod input_method;
 mod shortcuts;
@@ -35,7 +36,7 @@ use smithay::{
         presentation::PresentationState,
         relative_pointer::RelativePointerManagerState,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
-        shell::xdg::XdgShellState,
+        shell::xdg::{XdgShellState, decoration::XdgDecorationState},
         shm::ShmState,
         single_pixel_buffer::SinglePixelBufferState,
         tablet_manager::TabletManagerState,
@@ -88,6 +89,7 @@ impl Protocols {
         TabletManagerState::new::<Compositor>(display);
         TextInputManagerState::new::<Compositor>(display);
         ViewporterState::new::<Compositor>(display);
+        XdgDecorationState::new::<Compositor>(display);
         VirtualKeyboardManagerState::new::<Compositor, _>(display, input_method::may_use_keys);
         Self {
             compositor: CompositorState::new::<Compositor>(display),

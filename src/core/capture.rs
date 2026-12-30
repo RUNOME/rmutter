@@ -6,7 +6,7 @@ use smithay::{
         renderer::{
             Bind, ExportMem, Offscreen,
             damage::OutputDamageTracker,
-            element::RenderElementStates,
+            element::{RenderElement, RenderElementStates},
             gles::{GlesRenderer, GlesTexture},
         },
     },
@@ -15,7 +15,7 @@ use smithay::{
 use tracing::warn;
 
 use super::{screens::area_of, state::Compositor};
-use crate::{backends::BACKDROP, compositor::SceneElement};
+use crate::backends::BACKDROP;
 
 /// Every graphics driver can draw to this format and hand it back.
 pub(crate) const FORMAT: Fourcc = Fourcc::Abgr8888;
@@ -98,11 +98,11 @@ pub(crate) fn create_texture(renderer: &mut GlesRenderer, size: Size<i32, Physic
 }
 
 /// Draws what changed since the texture was used last and hands its pixels over, unless nothing did.
-pub(crate) fn draw_into(
+pub(crate) fn draw_into<E: RenderElement<GlesRenderer>>(
     renderer: &mut GlesRenderer,
     (texture, size): (&mut GlesTexture, Size<i32, Physical>),
     (damage, age): (&mut OutputDamageTracker, usize),
-    elements: &[SceneElement],
+    elements: &[E],
     take: impl FnOnce(&[u8]),
 ) -> Result<RenderElementStates, String> {
     let mut target = renderer.bind(texture).map_err(|error| error.to_string())?;

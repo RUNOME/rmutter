@@ -3,9 +3,9 @@
 use smithay::{
     backend::input::InputTime,
     desktop::space::SpaceElement,
-    output::Output,
+    output::{Output, Scale as OutputScale},
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{Logical, Point, Rectangle},
+    utils::{Logical, Physical, Point, Rectangle, Size},
     wayland::{compositor::with_states, fractional_scale::with_fractional_scale},
 };
 
@@ -123,7 +123,21 @@ pub(crate) fn middle(area: Area) -> Position {
     area.loc + area.size.downscale(2.0).to_point()
 }
 
+/// Returns the scale at which a picture of the desktop fits a screen, and how far it is from the corner there.
+fn fit(screen_px: Size<i32, Physical>, desktop: Size<i32, Logical>) -> (f64, Point<i32, Logical>) {
+    let share = |have: i32, need: i32| f64::from(have) / f64::from(need.max(1));
+    let scale = share(screen_px.w, desktop.w).min(share(screen_px.h, desktop.h));
+    let room = screen_px.to_f64().to_logical(scale).to_i32_round::<i32>();
+    let margin = ((room.w - desktop.w) / 2, (room.h - desktop.h) / 2);
+    (scale, margin.into())
+}
+
 impl Compositor {
+    /// Returns the names of all screens with a cable, also of those that are switched off.
+    pub fn connected_screens(&self) -> &[String] {
+        &self.connected_screens
+    }
+
     /// Returns every screen, starting with the main one.
     pub(crate) fn outputs(&self) -> impl Iterator<Item = &Output> {
         self.output.iter().chain(&self.other_outputs)
@@ -282,6 +296,21 @@ impl Compositor {
         for (output, corner) in self.outputs().zip(arrange(self.screen().size, &others)) {
             output.change_current_state(None, None, None, Some(corner));
         }
+        self.fit_mirrors();
+    }
+
+    /// Lets the screens that show the same as the main one show all of it as large as possible.
+    fn fit_mirrors(&self) {
+        let main = self.screen();
+        for output in &self.mirrors {
+            let Some(mode) = output.current_mode() else {
+                continue;
+            };
+            let size = output.current_transform().transform_size(mode.size);
+            let (scale, margin) = fit(size, main.size);
+            let corner = main.loc - margin;
+            output.change_current_state(None, None, Some(OutputScale::Fractional(scale)), Some(corner));
+        }
     }
 
     /// Tells programs which screens show their windows and how sharp to draw.
@@ -322,6 +351,15 @@ impl Compositor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_mirrored_desktop_fits_the_other_screen() {
+        let laptop = Size::from((1536, 960));
+        let (scale, margin) = fit((1920, 1080).into(), laptop);
+        assert_eq!(scale, 1.125);
+        assert_eq!(margin, Point::from((85, 0)), "the wider screen has bars on both sides");
+        assert_eq!(fit((3072, 1920).into(), laptop), (2.0, Point::default()));
+    }
 
     #[test]
     fn the_closest_screen_on_a_side_is_found() {

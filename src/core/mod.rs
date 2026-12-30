@@ -11,6 +11,7 @@ mod input_method;
 pub mod keybindings;
 mod lid;
 mod lock;
+mod magnifier;
 mod pen;
 pub mod placement;
 mod pointer_hold;

@@ -117,6 +117,12 @@ pub struct Compositor {
     pub(crate) output: Option<Output>,
     /// The other screens from left to right.
     pub(crate) other_outputs: Vec<Output>,
+    /// Screens that show the same as the main one.
+    pub(crate) mirrors: Vec<Output>,
+    /// The names of all screens with a cable, also of those that are switched off.
+    pub(crate) connected_screens: Vec<String>,
+    /// How much larger the magnifier shows everything, where 1 means that it is off.
+    pub(crate) magnification: f64,
     pub(crate) protocols: Protocols,
     pub(crate) popups: PopupManager,
     pub(crate) seat: Seat<Compositor>,
@@ -245,6 +251,9 @@ impl Compositor {
             is_lid_closed: false,
             output: None,
             other_outputs: Vec::new(),
+            mirrors: Vec::new(),
+            connected_screens: Vec::new(),
+            magnification: 1.0,
             protocols,
             popups: PopupManager::default(),
             seat,
@@ -302,6 +311,10 @@ impl Compositor {
 
     pub(crate) fn shell_has_keyboard(&self) -> bool {
         self.is_locked || self.shell.as_ref().is_some_and(|shell| shell.has_keyboard())
+    }
+
+    pub(crate) fn has_switcher(&self) -> bool {
+        self.shell.as_ref().is_some_and(|shell| shell.has_switcher())
     }
 
     pub(crate) fn is_shell_animating(&self) -> bool {

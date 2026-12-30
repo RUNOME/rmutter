@@ -28,9 +28,9 @@ use tracing::warn;
 
 use super::{
     drag::{Drag, DragKind, Edges, anchored_location, resized},
-    frame::FramePart,
+    frame::{FramePart, TITLE_BAR_HEIGHT},
     keybindings::{ShellAction, Shortcut, shortcut},
-    lock::{stays_with_desktop, works_locked},
+    lock::{stays_with_desktop, works_in_switcher, works_locked},
     placement::{placed_area, snap_target},
     pointer_hold::Push,
     screens::middle,
@@ -38,7 +38,7 @@ use super::{
     state::Compositor,
     swipe::SwipeTracker,
     touch::SurfaceSize,
-    window::{Placement, ResizeAnchor, WindowId},
+    window::{ManagedWindow, Placement, ResizeAnchor, WindowId},
     windows::Hit,
 };
 
@@ -168,7 +168,34 @@ impl InputState {
 pub(super) enum KeyUse {
     Shortcut(Shortcut),
     Shell(KeyPress),
+    Drag(DragKey),
     Ignore,
+}
+
+/// What a key does to a window that is being moved or resized.
+#[derive(Clone, Copy)]
+pub(super) enum DragKey {
+    Move(Point<f64, Logical>),
+    Finish,
+    Cancel,
+}
+
+impl DragKey {
+    fn from_keysym(key: Keysym, modifiers: &ModifiersState) -> Option<Self> {
+        const STEP_PX: f64 = 10.0;
+        const SMALL_STEP_PX: f64 = 1.0;
+        let step = if modifiers.ctrl { SMALL_STEP_PX } else { STEP_PX };
+        let way = match key {
+            Keysym::Left | Keysym::KP_Left => (-step, 0.0),
+            Keysym::Right | Keysym::KP_Right => (step, 0.0),
+            Keysym::Up | Keysym::KP_Up => (0.0, -step),
+            Keysym::Down | Keysym::KP_Down => (0.0, step),
+            Keysym::Return | Keysym::KP_Enter | Keysym::space => return Some(DragKey::Finish),
+            Keysym::Escape => return Some(DragKey::Cancel),
+            _ => return None,
+        };
+        Some(DragKey::Move(way.into()))
+    }
 }
 
 impl KeyUse {
@@ -179,6 +206,7 @@ impl KeyUse {
             KeyUse::Shortcut(Shortcut::Shell(ShellAction::SwitchWindows { .. })) => true,
             // Holding Enter must not send a password again and again.
             KeyUse::Shell(press) => !matches!(press.key, Keysym::Return | Keysym::KP_Enter | Keysym::Escape),
+            KeyUse::Drag(key) => matches!(key, DragKey::Move(_)),
             KeyUse::Shortcut(_) | KeyUse::Ignore => false,
         }
     }
@@ -278,6 +306,7 @@ impl Compositor {
                 self.with_shell(|shell, compositor| shell.key(compositor, press));
                 self.queue_redraw();
             }
+            KeyUse::Drag(key) => self.drag_with_key(key),
             KeyUse::Ignore => {}
         }
     }
@@ -320,7 +349,12 @@ impl Compositor {
         let latin = key.raw_latin_sym_or_raw_current_sym().unwrap_or(typed);
         let shortcut = shortcut(modifiers, typed, latin).filter(|found| !self.is_locked || works_locked(*found));
         let shortcut = shortcut.filter(|found| !has_given_shortcuts || stays_with_desktop(*found));
-        let key_use = if let Some(shortcut) = shortcut {
+        let has_switcher = self.has_switcher();
+        let shortcut = shortcut.filter(|found| !has_switcher || works_in_switcher(*found));
+        let drag_key = DragKey::from_keysym(latin, modifiers).filter(|_| self.drag.is_some());
+        let key_use = if let Some(key) = drag_key {
+            KeyUse::Drag(key)
+        } else if let Some(shortcut) = shortcut {
             KeyUse::Shortcut(shortcut)
         } else if self.shell_has_keyboard() && !typed.is_modifier_key() {
             let is_text = !modifiers.ctrl && !modifiers.alt && !modifiers.logo;
@@ -383,10 +417,15 @@ impl Compositor {
             (Shortcut::TakeShortcutsBack, _) => self.take_shortcuts_back(),
             (Shortcut::ShowDesktop, _) => self.toggle_desktop(),
             (Shortcut::SwitchWithinApp { is_backward }, _) => self.switch_within_app(is_backward),
+            (Shortcut::CycleWindows { is_backward }, _) => self.cycle_windows(is_backward),
+            (Shortcut::Magnify(change), _) => self.magnify(change),
             (Shortcut::WindowMenu, _) => self.show_focused_menu(),
             (Shortcut::Close, Some(id)) => self.close_window(id),
             (Shortcut::MoveToScreen(direction), Some(id)) => self.move_to_screen(id, direction),
             (Shortcut::Minimize, Some(id)) => self.minimize_window(id),
+            (Shortcut::MoveWindow, Some(id)) => self.move_with_keys(id),
+            (Shortcut::ResizeWindow, Some(id)) => self.resize_with_keys(id),
+            (Shortcut::ToggleMaximized, Some(id)) => self.toggle_maximized(id),
             (Shortcut::Place(placement), Some(id)) => self.place_window(id, placement),
             (Shortcut::Restore, Some(id)) => self.place_window(id, Placement::Floating),
             (_, None) => {}
@@ -716,9 +755,10 @@ impl Compositor {
         };
         let size = resized(drag.frame_start.size, edges, moved, managed.size_limits());
         if let Some(toplevel) = managed.window.toplevel() {
+            let content = managed.content_size(size);
             toplevel.with_pending_state(|state| {
                 state.states.set(ToplevelFlag::Resizing);
-                state.size = Some(size);
+                state.size = Some(content);
             });
             toplevel.send_pending_configure();
         }
@@ -741,6 +781,64 @@ impl Compositor {
             warn!(%error, "Could not resize an X11 window");
         }
         managed.location = anchored_location(drag.frame_start, edges, managed.frame().size);
+    }
+
+    /// Lets the arrow keys move a window, with the pointer in the middle of its top.
+    fn move_with_keys(&mut self, id: WindowId) {
+        let Some(frame) = self.window(id).map(ManagedWindow::frame) else {
+            return;
+        };
+        let top = Point::from((frame.loc.x + frame.size.w / 2, frame.loc.y + TITLE_BAR_HEIGHT / 2));
+        self.pointer_moved(self.on_screen(top.to_f64()), InputTime::now());
+        self.move_with_pointer(id);
+    }
+
+    /// Lets the arrow keys move the lower right corner of a window.
+    fn resize_with_keys(&mut self, id: WindowId) {
+        const LOWER_RIGHT: Edges = Edges {
+            left: false,
+            right: true,
+            top: false,
+            bottom: true,
+        };
+        let resizable = self.window(id).filter(|managed| managed.can_resize());
+        let Some(frame) = resizable.map(ManagedWindow::frame) else {
+            return;
+        };
+        self.pointer_moved(self.on_screen((frame.loc + frame.size).to_f64()), InputTime::now());
+        self.start_drag(id, DragKind::Resize(LOWER_RIGHT));
+    }
+
+    fn drag_with_key(&mut self, key: DragKey) {
+        match key {
+            DragKey::Move(way) => {
+                let place = self.on_screen(self.pointer.current_location() + way);
+                self.pointer_moved(place, InputTime::now());
+            }
+            DragKey::Finish => self.finish_drag(),
+            DragKey::Cancel => self.cancel_drag(),
+        }
+        self.queue_redraw();
+    }
+
+    /// Puts a dragged window back to where it was.
+    fn cancel_drag(&mut self) {
+        let Some(drag) = self.drag else {
+            return;
+        };
+        self.input.snap = None;
+        match drag.kind {
+            DragKind::Move => {
+                if let Some(managed) = self.window_mut(drag.window)
+                    && managed.placement == Placement::Floating
+                {
+                    managed.location = drag.frame_start.loc;
+                    managed.tell_x11_place();
+                }
+            }
+            DragKind::Resize(edges) => self.resize_dragged(drag, edges, Point::default()),
+        }
+        self.finish_drag();
     }
 
     fn finish_drag(&mut self) {

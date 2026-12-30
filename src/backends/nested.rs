@@ -124,7 +124,7 @@ impl NestedBackend {
             .bind()
             .map_err(|error| error.to_string())
             .and_then(|(renderer, mut framebuffer)| {
-                let elements = state.scene(renderer, output, true);
+                let elements = state.frame(renderer, output);
                 damage
                     .render_output(renderer, &mut framebuffer, buffer_age, &elements, BACKDROP)
                     .map(|result| result.damage.cloned().map(|damage| (damage, result.states)))

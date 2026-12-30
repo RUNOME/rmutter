@@ -71,6 +71,11 @@ pub trait Shell {
     /// Returns whether key presses go to the shell instead of the focused window.
     fn has_keyboard(&self) -> bool;
 
+    /// Returns whether a list is open that takes the keys of shortcuts too, such as the arrows with Super held.
+    fn has_switcher(&self) -> bool {
+        false
+    }
+
     /// Returns whether the pointer is over something the shell drew.
     fn pointer_moved(&mut self, compositor: &mut Compositor, position: rtk::Point) -> bool;
 

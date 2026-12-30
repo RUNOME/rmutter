@@ -56,6 +56,8 @@ pub struct ManagedWindow {
     /// Set while the window makes room for the desktop.
     pub(super) pushed: Option<Pushed>,
     pub(crate) is_minimized: bool,
+    /// Whether a Wayland program leaves the title bar to the desktop.
+    pub(super) has_desktop_frame: bool,
     /// Whether it stays in front of the windows without this.
     pub(crate) is_above: bool,
     /// The offset and total size of the shadows an X11 program draws around a floating window.
@@ -77,6 +79,7 @@ impl ManagedWindow {
             anchor: None,
             pushed: None,
             is_minimized: false,
+            has_desktop_frame: false,
             is_above: false,
             x11_shadows: Rectangle::default(),
             is_mapped: false,
@@ -113,16 +116,30 @@ impl ManagedWindow {
 
     /// Returns the height of the title bar this desktop draws, which is zero for most windows.
     pub fn title_bar_height(&self) -> i32 {
-        let is_drawn = self
-            .window
-            .x11_surface()
-            .is_some_and(|surface| !surface.is_decorated() && self.placement != Placement::Fullscreen);
-        if is_drawn { TITLE_BAR_HEIGHT } else { 0 }
+        let is_wanted = match self.window.x11_surface() {
+            Some(surface) => !surface.is_decorated(),
+            None => self.has_desktop_frame,
+        };
+        if is_wanted && self.placement != Placement::Fullscreen {
+            TITLE_BAR_HEIGHT
+        } else {
+            0
+        }
+    }
+
+    /// Returns the size a Wayland program has to draw for a frame with a title bar around it.
+    pub(crate) fn content_size(&self, frame_size: Size<i32, Logical>) -> Size<i32, Logical> {
+        (frame_size.w, (frame_size.h - self.title_bar_height()).max(1)).into()
+    }
+
+    /// Returns where the visible part of what the program draws starts, which is below the title bar.
+    pub(crate) fn content_corner(&self) -> Point<i32, Logical> {
+        self.location + Point::from((0, self.title_bar_height()))
     }
 
     /// Returns where the surface of the program starts, which includes its shadows.
     pub(crate) fn surface_origin(&self) -> Point<i32, Logical> {
-        self.location + Point::from((0, self.title_bar_height())) - self.window.geometry().loc
+        self.content_corner() - self.window.geometry().loc
     }
 
     /// Returns whether the program lets its window change its size.
@@ -139,7 +156,7 @@ impl ManagedWindow {
             (frame_size.w + shadows.size.w).max(1),
             (frame_size.h - self.title_bar_height() + shadows.size.h).max(1),
         ));
-        let location = self.location + Point::from((0, self.title_bar_height())) - shadows.loc;
+        let location = self.content_corner() - shadows.loc;
         Some(Rectangle::new(location, size))
     }
 
@@ -241,7 +258,12 @@ impl ManagedWindow {
         with_states(&surface, |states| {
             let mut cached = states.cached_state.get::<SurfaceCachedState>();
             let limits = cached.current();
-            (limits.min_size, limits.max_size)
+            // Zero stands for no limit and stays zero.
+            let with_title_bar = |size: Size<i32, Logical>| match size.h {
+                0 => size,
+                height => (size.w, height + self.title_bar_height()).into(),
+            };
+            (with_title_bar(limits.min_size), with_title_bar(limits.max_size))
         })
     }
 }

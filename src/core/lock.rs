@@ -13,13 +13,29 @@ use super::{
 pub(crate) fn works_locked(shortcut: Shortcut) -> bool {
     matches!(
         shortcut,
-        Shortcut::SwitchTerminal(_) | Shortcut::Shell(ShellAction::Media(_))
+        Shortcut::SwitchTerminal(_)
+            | Shortcut::Magnify(_)
+            | Shortcut::Shell(ShellAction::Media(_) | ShellAction::PowerButton)
     )
 }
 
 /// Returns whether a shortcut stays with the desktop while a program gets all others.
 pub(crate) fn stays_with_desktop(shortcut: Shortcut) -> bool {
     works_locked(shortcut) || shortcut == Shortcut::TakeShortcutsBack
+}
+
+/// Returns whether a shortcut works while a switcher is open, which takes the keys of all others.
+pub(crate) fn works_in_switcher(shortcut: Shortcut) -> bool {
+    let is_switching = matches!(
+        shortcut,
+        Shortcut::Shell(
+            ShellAction::SwitchWindows { .. }
+                | ShellAction::SwitchScreens { .. }
+                | ShellAction::SwitchLayout { .. }
+                | ShellAction::SwitchPart { .. }
+        )
+    );
+    is_switching || works_locked(shortcut)
 }
 
 impl Compositor {

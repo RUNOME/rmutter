@@ -4,7 +4,10 @@ use smithay::{
     desktop::{Window, WindowSurfaceType, space::SpaceElement},
     output::Output,
     reexports::{
-        wayland_protocols::xdg::shell::server::xdg_toplevel::State as ToplevelFlag,
+        wayland_protocols::xdg::{
+            decoration::zv1::server::zxdg_toplevel_decoration_v1::Mode as DecorationMode,
+            shell::server::xdg_toplevel::State as ToplevelFlag,
+        },
         wayland_server::protocol::wl_surface::WlSurface,
     },
     utils::{Logical, Point, Rectangle, SERIAL_COUNTER, Size},
@@ -169,9 +172,13 @@ impl Compositor {
         let Some(toplevel) = self.window(id).and_then(|managed| managed.window.toplevel()) else {
             return;
         };
+        let size = area.map(|area| {
+            self.window(id)
+                .map_or(area.size, |managed| managed.content_size(area.size))
+        });
         toplevel.with_pending_state(|state| {
             state.bounds = Some(bounds);
-            state.size = area.map(|area| area.size);
+            state.size = size;
         });
         toplevel.send_configure();
     }
@@ -534,11 +541,54 @@ impl Compositor {
         let mut same: Vec<WindowId> = self.visible_windows().map(|managed| managed.id).collect();
         same.retain(|id| app_of(*id).as_ref() == Some(&app));
         same.sort_unstable();
-        let Some(place) = same.iter().position(|id| Some(*id) == self.focused) else {
+        self.activate_next(&same, is_backward);
+    }
+
+    /// Goes to the next window in view, whichever program it belongs to.
+    pub(crate) fn cycle_windows(&mut self, is_backward: bool) {
+        let mut in_view: Vec<WindowId> = self.visible_windows().map(|managed| managed.id).collect();
+        in_view.sort_unstable();
+        self.activate_next(&in_view, is_backward);
+    }
+
+    fn activate_next(&mut self, windows: &[WindowId], is_backward: bool) {
+        let Some(place) = windows.iter().position(|id| Some(*id) == self.focused) else {
             return;
         };
-        let step = if is_backward { same.len() - 1 } else { 1 };
-        self.activate_window(same[(place + step) % same.len()]);
+        let step = if is_backward { windows.len() - 1 } else { 1 };
+        self.activate_window(windows[(place + step) % windows.len()]);
+    }
+
+    /// Draws a title bar around the window of a Wayland program, or leaves that to the program.
+    pub(crate) fn set_desktop_frame(&mut self, id: WindowId, is_wanted: bool) {
+        let Some(screen) = self.window(id).map(|managed| self.screen_of(managed)) else {
+            return;
+        };
+        let work_area = self.work_area(screen);
+        let Some(managed) = self.window_mut(id) else {
+            return;
+        };
+        managed.has_desktop_frame = is_wanted;
+        let area = placed_area(managed.placement, work_area, screen);
+        let size = area.map(|area| managed.content_size(area.size));
+        let Some(toplevel) = managed.window.toplevel() else {
+            return;
+        };
+        toplevel.with_pending_state(|state| {
+            state.decoration_mode = Some(if is_wanted {
+                DecorationMode::ServerSide
+            } else {
+                DecorationMode::ClientSide
+            });
+            if size.is_some() {
+                state.size = size;
+            }
+        });
+        if toplevel.is_initial_configure_sent() {
+            toplevel.send_configure();
+        }
+        self.refresh_pointer();
+        self.queue_redraw();
     }
 
     pub(crate) fn step_window_workspace(&mut self, step: Step) {
@@ -635,7 +685,7 @@ pub(super) fn apply_placement(managed: &ManagedWindow, size: Option<Size<i32, Lo
                 state.states.unset(flag);
             }
         }
-        state.size = size;
+        state.size = size.map(|size| managed.content_size(size));
     });
     if toplevel.is_initial_configure_sent() {
         toplevel.send_pending_configure();

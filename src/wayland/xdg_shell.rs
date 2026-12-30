@@ -62,7 +62,7 @@ impl Compositor {
             return;
         };
         let mut room = self.screen_of(managed);
-        room.loc -= managed.location + get_popup_toplevel_coords(&kind);
+        room.loc -= managed.content_corner() + get_popup_toplevel_coords(&kind);
         popup.with_pending_state(|state| state.geometry = state.positioner.get_unconstrained_geometry(room));
     }
 }
@@ -162,7 +162,7 @@ impl XdgShellHandler for Compositor {
         location: Point<i32, Logical>,
     ) {
         if let Some(managed) = self.toplevel_id(&surface).and_then(|id| self.window(id)) {
-            let position = managed.location + location;
+            let position = managed.content_corner() + location;
             self.show_menu(MenuPlace::Window(managed.id), position.to_f64());
         }
     }

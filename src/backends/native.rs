@@ -52,7 +52,7 @@ use tracing::{debug, error, info, warn};
 
 use super::{BACKDROP, Backend, bridge::Bridge, share_graphics};
 use crate::{
-    compositor::{SceneElement, cursor::CursorPictures},
+    compositor::{FrameElement, cursor::CursorPictures},
     core::{
         arrangement::ScreenMode,
         controllers,
@@ -404,6 +404,7 @@ impl NativeBackend {
     }
 
     fn open_and_close_screens(&mut self, state: &mut Compositor) {
+        state.connected_screens = self.connections.iter().map(Connection::name).collect();
         let wanted = self.wanted_connections(state);
         let connections = &self.connections;
         let is_gone = |screen: &mut Screen| {
@@ -456,7 +457,7 @@ impl NativeBackend {
         if let Some(drm_mode) = modes.and_then(|modes| wanted_mode(modes, choice.mode))
             && screen.output.current_mode() != Some(Mode::from(drm_mode))
         {
-            let elements = DrmOutputRenderElements::<_, SceneElement>::default();
+            let elements = DrmOutputRenderElements::<_, FrameElement>::default();
             match screen.drm_output.use_mode(drm_mode, &mut card.renderer, &elements) {
                 Ok(()) => screen
                     .output
@@ -493,7 +494,12 @@ impl NativeBackend {
                 output.change_current_state(None, None, Some(Scale::Fractional(scale)), None);
             }
             state.output = Some(main.output.clone());
-            state.other_outputs = others;
+            let is_mirroring = state.preferences.is_mirroring;
+            (state.other_outputs, state.mirrors) = if is_mirroring {
+                (Vec::new(), others)
+            } else {
+                (others, Vec::new())
+            };
         });
     }
 
@@ -542,7 +548,7 @@ impl NativeBackend {
         let drm_output = card
             .manager
             .lock()
-            .initialize_output::<_, SceneElement>(
+            .initialize_output::<_, FrameElement>(
                 *crtc,
                 drm_mode,
                 &[connector.handle()],
@@ -738,7 +744,7 @@ fn draw_frame_for(
     other: &mut GlesRenderer,
 ) -> Result<bool, AnyError> {
     screen.follow_pace(state);
-    let elements = state.scene(&mut main.renderer, &screen.output, true);
+    let elements = state.frame(&mut main.renderer, &screen.output);
     let bridge = match &mut screen.bridge {
         Some(bridge) => bridge,
         empty => {
@@ -771,7 +777,7 @@ fn draw_frame_for(
 /// Draws the desktop and returns whether the screen has something new to show.
 fn draw_frame(state: &mut Compositor, screen: &mut Screen, renderer: &mut GlesRenderer) -> Result<bool, AnyError> {
     screen.follow_pace(state);
-    let elements = state.scene(renderer, &screen.output, true);
+    let elements = state.frame(renderer, &screen.output);
     // Overlay planes stay unused because a window can be on the screen twice in the overview.
     let flags = FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
     let frame = screen

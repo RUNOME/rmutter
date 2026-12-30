@@ -63,6 +63,8 @@ pub struct Preferences {
     pub input_method: Vec<String>,
     /// What was chosen for screens, whether or not they are connected.
     pub screens: Vec<ScreenPreference>,
+    /// Whether all screens show the same.
+    pub is_mirroring: bool,
 }
 
 impl Default for Preferences {
@@ -77,7 +79,18 @@ impl Default for Preferences {
             keyboard_layout: (String::new(), String::new()),
             input_method: Vec::new(),
             screens: Vec::new(),
+            is_mirroring: false,
         }
+    }
+}
+
+/// Adds a layout with Latin letters behind another one, which lets shortcuts work while other letters are typed.
+fn with_latin(layout: &str, variant: &str) -> (String, String) {
+    const LATIN: &str = "us";
+    if layout.is_empty() || layout == LATIN {
+        (layout.to_owned(), variant.to_owned())
+    } else {
+        (format!("{layout},{LATIN}"), format!("{variant},"))
     }
 }
 
@@ -109,7 +122,8 @@ impl Compositor {
         let has_new_layout = self.preferences.keyboard_layout != preferences.keyboard_layout;
         let has_new_input_method = self.preferences.input_method != preferences.input_method;
         let has_new_repeat = self.preferences.key_repeat != preferences.key_repeat;
-        let has_new_screens = self.preferences.screens != preferences.screens;
+        let has_new_screens = self.preferences.screens != preferences.screens
+            || self.preferences.is_mirroring != preferences.is_mirroring;
         self.preferences = preferences;
         // The shell can call this while a frame is drawn, when the screen cannot change.
         self.handle.insert_idle(move |state| {
@@ -135,9 +149,10 @@ impl Compositor {
 
     fn load_keyboard_layout(&mut self) {
         let (layout, variant) = self.preferences.keyboard_layout.clone();
+        let (all_layouts, all_variants) = with_latin(&layout, &variant);
         let config = XkbConfig {
-            layout: &layout,
-            variant: &variant,
+            layout: &all_layouts,
+            variant: &all_variants,
             ..XkbConfig::default()
         };
         let keyboard = self.keyboard.clone();
@@ -179,6 +194,14 @@ impl Compositor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layouts_without_latin_letters_get_them_for_shortcuts() {
+        let texts = |layout: &str, variant: &str| (layout.to_owned(), variant.to_owned());
+        assert_eq!(with_latin("ru", ""), texts("ru,us", ","));
+        assert_eq!(with_latin("us", "intl"), texts("us", "intl"));
+        assert_eq!(with_latin("", ""), texts("", ""));
+    }
 
     #[test]
     fn programs_hear_how_often_a_held_key_repeats() {

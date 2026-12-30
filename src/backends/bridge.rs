@@ -25,7 +25,7 @@ use tracing::info;
 
 use super::BACKDROP;
 use crate::{
-    compositor::SceneElement,
+    compositor::FrameElement,
     core::capture::{FORMAT, buffer_size, create_texture, draw_into, size_px},
 };
 
@@ -107,7 +107,7 @@ impl Bridge {
         &mut self,
         main: &mut GlesRenderer,
         other: &mut GlesRenderer,
-        elements: &[SceneElement],
+        elements: &[FrameElement],
     ) -> Result<RenderElementStates, String> {
         // The same memory is used for every picture, so it always holds the last one.
         let age = usize::from(self.is_drawn);
