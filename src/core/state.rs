@@ -202,7 +202,7 @@ impl Compositor {
             Display::new().map_err(|error| StartError::new("create the Wayland display", error))?;
         let handle = event_loop.handle();
         let display_handle = display.handle();
-        let mut protocols = Protocols::new(&display_handle);
+        let mut protocols = Protocols::new(&display_handle, &handle);
         let mut seat = protocols.seat.new_wl_seat(&display_handle, "seat0");
         let pointer = seat.add_pointer();
         let keyboard = seat
@@ -296,6 +296,8 @@ impl Compositor {
 
     fn after_events(&mut self) {
         self.follow_shell_text();
+        let is_kept_awake = self.is_kept_awake();
+        self.protocols.idle_notifier.set_is_inhibited(is_kept_awake);
         self.popups.cleanup();
         if let Some(mut backend) = self.backend.take() {
             backend.draw(self);

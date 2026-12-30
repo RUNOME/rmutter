@@ -1,6 +1,6 @@
 //! Shows the desktop on a screen of this computer.
 
-use std::{path::Path, time::Duration};
+use std::path::Path;
 
 use smithay::{
     backend::{
@@ -9,7 +9,7 @@ use smithay::{
             gbm::{GbmAllocator, GbmBufferFlags, GbmDevice},
         },
         drm::{
-            DrmDevice, DrmDeviceFd, DrmEvent, DrmNode, NodeType,
+            DrmDevice, DrmDeviceFd, DrmEvent, DrmEventMetadata, DrmEventTime, DrmNode, NodeType, VrrSupport,
             compositor::{FrameFlags, PrimaryPlaneElement},
             exporter::gbm::GbmFramebufferExporter,
             output::{DrmOutput, DrmOutputManager, DrmOutputRenderElements},
@@ -21,6 +21,7 @@ use smithay::{
         session::{Event as SessionEvent, Session, libseat::LibSeatSession},
         udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
     },
+    desktop::utils::OutputPresentationFeedback,
     input::keyboard::LedState,
     output::{Mode, Output, PhysicalProperties, Scale},
     reexports::{
@@ -31,29 +32,35 @@ use smithay::{
         },
         input::{Device as InputDevice, DeviceCapability, Libinput},
         rustix::fs::OFlags,
+        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind as FrameKind,
         wayland_server::backend::GlobalId,
     },
-    utils::DeviceFd,
-    wayland::drm_syncobj::{DrmSyncobjState, supports_syncobj_eventfd},
+    utils::{Clock, DeviceFd, Monotonic, Time},
+    wayland::{
+        drm_syncobj::{DrmSyncobjState, supports_syncobj_eventfd},
+        presentation::Refresh,
+    },
 };
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
-use tracing::{error, info, warn};
+use tracing::{debug, error, info, warn};
 
 use super::{BACKDROP, Backend, share_graphics};
 use crate::{
     compositor::{SceneElement, cursor::CursorPictures},
     core::{
         arrangement::ScreenMode,
+        controllers,
         preferences::Preferences,
         screens::automatic_scale_of,
         state::{Compositor, StartError},
     },
+    wayland::timing::frame_time,
 };
 
 type AnyError = Box<dyn std::error::Error>;
 type Allocator = GbmAllocator<DrmDeviceFd>;
 type Exporter = GbmFramebufferExporter<DrmDeviceFd>;
-type ScreenManager = DrmOutputManager<Allocator, Exporter, (), DrmDeviceFd>;
+type ScreenManager = DrmOutputManager<Allocator, Exporter, OutputPresentationFeedback, DrmDeviceFd>;
 
 /// Wide color first, then the formats every card supports.
 const COLOR_FORMATS: [Fourcc; 4] = [
@@ -62,10 +69,8 @@ const COLOR_FORMATS: [Fourcc; 4] = [
     Fourcc::Abgr8888,
     Fourcc::Argb8888,
 ];
-const MILLIHERTZ_PER_HERTZ: f64 = 1000.0;
 /// How connectors of built-in screens are named.
 const BUILT_IN_SCREENS: [&str; 3] = ["eDP", "LVDS", "DSI"];
-const DEFAULT_REFRESH_MHZ: i32 = 60_000;
 
 /// A screen that is plugged in, whether or not the desktop is on it.
 struct Connection {
@@ -84,7 +89,9 @@ struct Screen {
     crtc: crtc::Handle,
     output: Output,
     global: GlobalId,
-    drm_output: DrmOutput<Allocator, Exporter, (), DrmDeviceFd>,
+    drm_output: DrmOutput<Allocator, Exporter, OutputPresentationFeedback, DrmDeviceFd>,
+    /// Whether the screen can wait for a program that draws at its own pace.
+    can_vary_refresh: bool,
     /// Set from drawing a frame until the screen shows it.
     is_waiting: bool,
     /// Whether something changed since the last frame.
@@ -142,7 +149,9 @@ impl NativeBackend {
         let watch = |error: &dyn std::fmt::Display| StartError::new("watch the screen and input devices", error);
         state
             .handle
-            .insert_source(graphics.events, |event, _, state| state.screen_event(event))
+            .insert_source(graphics.events, |event, metadata, state| {
+                state.screen_event(event, metadata.take());
+            })
             .map_err(|error| watch(&error))?;
         state
             .handle
@@ -168,6 +177,9 @@ impl NativeBackend {
             .handle
             .insert_source(udev, |event, _, state| state.card_event(event))
             .map_err(|error| watch(&error))?;
+        if let Err(error) = controllers::watch(&state.handle) {
+            warn!(%error, "The screen may turn off while a game controller is used");
+        }
         state.with_native(|state, native| native.find_screens(state));
         Ok(())
     }
@@ -230,6 +242,7 @@ impl NativeBackend {
                 wait_one_frame(state, screen);
             }
             state.send_frames(&screen.output);
+            state.release_pictures(&screen.output);
         }
         if state.is_shell_animating() {
             state.queue_redraw();
@@ -241,13 +254,15 @@ impl NativeBackend {
     }
 
     /// Records that a screen shows its last frame.
-    fn frame_shown(&mut self, crtc: crtc::Handle) {
+    fn frame_shown(&mut self, crtc: crtc::Handle, metadata: Option<DrmEventMetadata>) {
         let Some(screen) = self.screen_on(crtc) else {
             return;
         };
         screen.is_waiting = false;
-        if let Err(error) = screen.drm_output.frame_submitted() {
-            warn!(%error, "A frame was not shown");
+        match screen.drm_output.frame_submitted() {
+            Ok(Some(mut listeners)) => screen.report_frame(&mut listeners, metadata),
+            Ok(None) => {}
+            Err(error) => warn!(%error, "A frame was not shown"),
         }
     }
 
@@ -451,13 +466,23 @@ impl NativeBackend {
                 &DrmOutputRenderElements::default(),
             )
             .map_err(|error| error.to_string())?;
-        info!(name, width = mode.size.w, height = mode.size.h, "Screen connected");
+        let refresh_support = drm_output.with_compositor(|compositor| compositor.vrr_supported(connector.handle()));
+        // Screens that go dark for a moment to change the pace are left alone.
+        let can_vary_refresh = matches!(refresh_support, Ok(VrrSupport::Supported));
+        info!(
+            name,
+            width = mode.size.w,
+            height = mode.size.h,
+            can_vary_refresh,
+            "Screen connected"
+        );
         let global = output.create_global::<Compositor>(&state.display);
         Ok(Screen {
             crtc: *crtc,
             output,
             global,
             drm_output,
+            can_vary_refresh,
             is_waiting: false,
             needs_frame: true,
         })
@@ -528,8 +553,55 @@ fn prepare_card(session: &mut LibSeatSession, path: &Path) -> Result<Graphics, A
     })
 }
 
+impl Screen {
+    /// Lets a game in full screen set the pace, unless the user does not want that.
+    fn follow_pace(&self, state: &Compositor) {
+        let choice = state.preferences.screen(&self.output.name());
+        let may_vary = self.can_vary_refresh && !choice.has_fixed_refresh;
+        let varies = may_vary && state.has_one_window_only(&self.output);
+        let changed = self.drm_output.with_compositor(|compositor| {
+            if compositor.vrr_enabled() == varies {
+                return Ok(());
+            }
+            debug!(
+                varies,
+                name = self.output.name(),
+                "Changing how the screen follows programs"
+            );
+            compositor.use_vrr(varies)
+        });
+        if let Err(error) = changed {
+            warn!(%error, "The screen keeps its pace");
+        }
+    }
+
+    /// Tells programs when the screen showed their pictures.
+    fn report_frame(&self, listeners: &mut OutputPresentationFeedback, metadata: Option<DrmEventMetadata>) {
+        let frame_time = frame_time(&self.output);
+        let varies = self.drm_output.with_compositor(|compositor| compositor.vrr_enabled());
+        let refresh = if varies {
+            Refresh::variable(frame_time)
+        } else {
+            Refresh::fixed(frame_time)
+        };
+        let sequence = metadata.as_ref().map_or(0, |metadata| u64::from(metadata.sequence));
+        let measured = metadata.and_then(|metadata| match metadata.time {
+            DrmEventTime::Monotonic(time) if !time.is_zero() => Some(Time::<Monotonic>::from(time)),
+            _ => None,
+        });
+        let flags = if measured.is_some() {
+            FrameKind::Vsync | FrameKind::HwClock | FrameKind::HwCompletion
+        } else {
+            FrameKind::Vsync
+        };
+        let time = measured.unwrap_or_else(|| Clock::<Monotonic>::new().now());
+        listeners.presented(time, refresh, sequence, flags);
+    }
+}
+
 /// Draws the desktop and returns whether the screen has something new to show.
 fn draw_frame(state: &mut Compositor, screen: &mut Screen, renderer: &mut GlesRenderer) -> Result<bool, AnyError> {
+    screen.follow_pace(state);
     let elements = state.scene(renderer, &screen.output, true);
     // Overlay planes stay unused because a window can be on the screen twice in the overview.
     let flags = FrameFlags::ALLOW_PRIMARY_PLANE_SCANOUT | FrameFlags::ALLOW_CURSOR_PLANE_SCANOUT;
@@ -545,20 +617,19 @@ fn draw_frame(state: &mut Compositor, screen: &mut Screen, renderer: &mut GlesRe
     if frame.is_empty {
         return Ok(false);
     }
-    screen.drm_output.queue_frame(()).map_err(|error| error.to_string())?;
+    let listeners = state.frame_listeners(&screen.output, &frame.states);
+    screen
+        .drm_output
+        .queue_frame(listeners)
+        .map_err(|error| error.to_string())?;
     Ok(true)
 }
 
 fn wait_one_frame(state: &Compositor, screen: &mut Screen) {
-    let refresh_mhz = screen
-        .output
-        .current_mode()
-        .map_or(DEFAULT_REFRESH_MHZ, |mode| mode.refresh.max(1));
-    let frame_time = Duration::from_secs_f64(MILLIHERTZ_PER_HERTZ / f64::from(refresh_mhz));
     let crtc = screen.crtc;
     let timer = state
         .handle
-        .insert_source(Timer::from_duration(frame_time), move |_, (), state| {
+        .insert_source(Timer::from_duration(frame_time(&screen.output)), move |_, (), state| {
             if let Some(Backend::Native(native)) = &mut state.backend
                 && let Some(screen) = native.screen_on(crtc)
             {
@@ -607,9 +678,9 @@ impl Compositor {
         }
     }
 
-    fn screen_event(&mut self, event: DrmEvent) {
+    fn screen_event(&mut self, event: DrmEvent, metadata: Option<DrmEventMetadata>) {
         match event {
-            DrmEvent::VBlank(crtc) => self.with_native(|_, native| native.frame_shown(crtc)),
+            DrmEvent::VBlank(crtc) => self.with_native(|_, native| native.frame_shown(crtc, metadata)),
             DrmEvent::Error(error) => error!(%error, "The graphics card reported an error"),
         }
     }

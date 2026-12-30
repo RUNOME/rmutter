@@ -3,24 +3,36 @@
 pub(crate) mod data;
 mod idle;
 pub(crate) mod input_method;
+mod shortcuts;
 mod surfaces;
 pub(crate) mod text_reader;
+pub(crate) mod timing;
 mod xdg_shell;
 
 use smithay::{
     input::SeatState,
-    reexports::wayland_server::DisplayHandle,
+    reexports::{calloop::LoopHandle, wayland_server::DisplayHandle},
+    utils::{ClockSource, Monotonic},
     wayland::{
+        alpha_modifier::AlphaModifierState,
+        commit_timing::CommitTimingManagerState,
         compositor::CompositorState,
+        content_type::ContentTypeState,
         cursor_shape::CursorShapeManagerState,
         dmabuf::DmabufState,
         drm_syncobj::DrmSyncobjState,
+        fifo::FifoManagerState,
+        fixes::FixesState,
         fractional_scale::FractionalScaleManagerState,
         idle_inhibit::IdleInhibitManagerState,
+        idle_notify::IdleNotifierState,
         input_method::InputMethodManagerState,
+        keyboard_shortcuts_inhibit::KeyboardShortcutsInhibitState,
         output::OutputManagerState,
         pointer_constraints::PointerConstraintsState,
         pointer_gestures::PointerGesturesState,
+        pointer_warp::PointerWarpManager,
+        presentation::PresentationState,
         relative_pointer::RelativePointerManagerState,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
         shell::xdg::XdgShellState,
@@ -41,9 +53,11 @@ pub(crate) struct Protocols {
     pub compositor: CompositorState,
     pub data_device: DataDeviceState,
     pub dmabuf: DmabufState,
+    pub idle_notifier: IdleNotifierState<Compositor>,
     pub primary_selection: PrimarySelectionState,
     pub seat: SeatState<Compositor>,
     pub shm: ShmState,
+    pub shortcuts_inhibit: KeyboardShortcutsInhibitState,
     /// Lets programs say when their pictures are finished, if the graphics card supports it.
     pub syncobj: Option<DrmSyncobjState>,
     pub xdg_activation: XdgActivationState,
@@ -53,14 +67,21 @@ pub(crate) struct Protocols {
 }
 
 impl Protocols {
-    pub fn new(display: &DisplayHandle) -> Self {
+    pub fn new(display: &DisplayHandle, handle: &LoopHandle<'static, Compositor>) -> Self {
+        AlphaModifierState::new::<Compositor>(display);
+        CommitTimingManagerState::new::<Compositor>(display);
+        ContentTypeState::new::<Compositor>(display);
         CursorShapeManagerState::new::<Compositor>(display);
+        FifoManagerState::new::<Compositor>(display);
+        FixesState::new::<Compositor>(display);
         FractionalScaleManagerState::new::<Compositor>(display);
         IdleInhibitManagerState::new::<Compositor>(display);
         InputMethodManagerState::new::<Compositor, _>(display, input_method::may_use_keys);
         OutputManagerState::new_with_xdg_output::<Compositor>(display);
         PointerConstraintsState::new::<Compositor>(display);
         PointerGesturesState::new::<Compositor>(display);
+        PointerWarpManager::new::<Compositor>(display);
+        PresentationState::new::<Compositor>(display, Monotonic::ID as u32);
         RelativePointerManagerState::new::<Compositor>(display);
         SinglePixelBufferState::new::<Compositor>(display);
         TextInputManagerState::new::<Compositor>(display);
@@ -70,9 +91,11 @@ impl Protocols {
             compositor: CompositorState::new::<Compositor>(display),
             data_device: DataDeviceState::new::<Compositor>(display),
             dmabuf: DmabufState::new(),
+            idle_notifier: IdleNotifierState::new(display, handle.clone()),
             primary_selection: PrimarySelectionState::new::<Compositor>(display),
             seat: SeatState::new(),
             shm: ShmState::new::<Compositor>(display, Vec::new()),
+            shortcuts_inhibit: KeyboardShortcutsInhibitState::new::<Compositor>(display),
             syncobj: None,
             xdg_activation: XdgActivationState::new::<Compositor>(display),
             xdg_foreign: XdgForeignState::new::<Compositor>(display),

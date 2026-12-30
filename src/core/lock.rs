@@ -17,6 +17,11 @@ pub(crate) fn works_locked(shortcut: Shortcut) -> bool {
     )
 }
 
+/// Returns whether a shortcut stays with the desktop while a program gets all others.
+pub(crate) fn stays_with_desktop(shortcut: Shortcut) -> bool {
+    works_locked(shortcut) || shortcut == Shortcut::TakeShortcutsBack
+}
+
 impl Compositor {
     /// Hides every program until the shell unlocks the desktop.
     pub fn lock(&mut self) {
@@ -68,7 +73,7 @@ impl Compositor {
     }
 
     /// Returns whether a window in view asks to keep the screen on.
-    fn is_kept_awake(&self) -> bool {
+    pub(crate) fn is_kept_awake(&self) -> bool {
         !self.is_locked
             && self.idle_inhibitors.iter().any(|surface| {
                 self.visible_windows()

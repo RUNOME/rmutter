@@ -30,7 +30,7 @@ use super::{
     drag::{Drag, DragKind, Edges, anchored_location, resized},
     frame::FramePart,
     keybindings::{ShellAction, Shortcut, shortcut},
-    lock::works_locked,
+    lock::{stays_with_desktop, works_locked},
     placement::{placed_area, snap_target},
     pointer_hold::Push,
     screens::middle,
@@ -163,7 +163,7 @@ fn is_super(key: Keysym) -> bool {
 
 impl Compositor {
     pub(crate) fn process_input<B: InputBackend>(&mut self, event: InputEvent<B>) {
-        self.input.last_used = Instant::now();
+        self.note_use();
         match &event {
             InputEvent::TouchDown { .. } => self.input.is_touched = true,
             InputEvent::Keyboard { .. }
@@ -279,10 +279,12 @@ impl Compositor {
         key: &KeysymHandle<'_>,
     ) -> FilterResult<KeyUse> {
         let typed = key.modified_sym();
-        self.input.is_super_alone = is_super(typed);
+        let has_given_shortcuts = self.has_given_shortcuts();
+        self.input.is_super_alone = is_super(typed) && !has_given_shortcuts;
         self.input.is_super_down |= is_super(typed);
         let latin = key.raw_latin_sym_or_raw_current_sym().unwrap_or(typed);
         let shortcut = shortcut(modifiers, typed, latin).filter(|found| !self.is_locked || works_locked(*found));
+        let shortcut = shortcut.filter(|found| !has_given_shortcuts || stays_with_desktop(*found));
         let key_use = if let Some(shortcut) = shortcut {
             KeyUse::Shortcut(shortcut)
         } else if self.shell_has_keyboard() && !typed.is_modifier_key() {
@@ -343,6 +345,7 @@ impl Compositor {
             (Shortcut::SwitchTerminal(number), _) => {
                 self.with_native(|_, native| native.switch_terminal(number));
             }
+            (Shortcut::TakeShortcutsBack, _) => self.take_shortcuts_back(),
             (Shortcut::ShowDesktop, _) => self.toggle_desktop(),
             (Shortcut::SwitchWithinApp { is_backward }, _) => self.switch_within_app(is_backward),
             (Shortcut::WindowMenu, _) => self.show_focused_menu(),

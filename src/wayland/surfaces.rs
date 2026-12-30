@@ -3,6 +3,7 @@
 use smithay::{
     backend::{
         allocator::dmabuf::Dmabuf,
+        input::InputTime,
         renderer::{
             ImportDma,
             utils::{on_commit_buffer_handler, with_renderer_surface_state},
@@ -13,8 +14,9 @@ use smithay::{
     reexports::calloop::Interest,
     reexports::wayland_server::{
         Client, Resource,
-        protocol::{wl_buffer::WlBuffer, wl_surface::WlSurface},
+        protocol::{wl_buffer::WlBuffer, wl_pointer::WlPointer, wl_surface::WlSurface},
     },
+    utils::{Logical, Point},
     wayland::{
         buffer::BufferHandler,
         compositor::{
@@ -25,6 +27,7 @@ use smithay::{
         drm_syncobj::{DrmSyncobjCachedState, DrmSyncobjHandler, DrmSyncobjState},
         fractional_scale::FractionalScaleHandler,
         output::OutputHandler,
+        pointer_warp::PointerWarpHandler,
         seat::WaylandFocus,
         selection::{data_device::set_data_device_focus, primary_selection::set_primary_focus},
         shm::{ShmHandler, ShmState},
@@ -34,7 +37,10 @@ use smithay::{
 use tracing::warn;
 
 use crate::{
-    core::state::{ClientState, Compositor},
+    core::{
+        state::{ClientState, Compositor},
+        windows::Hit,
+    },
     x11::{KeyboardFocus, PointerFocus},
 };
 
@@ -58,7 +64,10 @@ impl CompositorHandler for Compositor {
     }
 
     fn new_surface(&mut self, surface: &WlSurface) {
-        add_pre_commit_hook::<Self, _>(surface, |state, _, surface| state.wait_for_picture(surface));
+        add_pre_commit_hook::<Self, _>(surface, |state, _, surface| {
+            state.wait_for_picture(surface);
+            state.follow_picture_time(surface);
+        });
     }
 
     fn commit(&mut self, surface: &WlSurface) {
@@ -198,6 +207,7 @@ impl SeatHandler for Compositor {
         let client = surface.and_then(|surface| self.display.get_client(surface.id()).ok());
         set_data_device_focus(&self.display, seat, client.clone());
         set_primary_focus(&self.display, seat, client);
+        self.offer_shortcuts();
     }
 
     fn led_state_changed(&mut self, _seat: &Seat<Self>, leds: LedState) {
@@ -221,3 +231,23 @@ impl TabletSeatHandler for Compositor {
 }
 
 impl OutputHandler for Compositor {}
+
+impl PointerWarpHandler for Compositor {
+    /// Moves the pointer for a program that has it already, as far as its window goes.
+    fn warp_pointer(
+        &mut self,
+        surface: WlSurface,
+        _pointer: WlPointer,
+        place: Point<f64, Logical>,
+        _serial: smithay::utils::Serial,
+    ) {
+        let origin_at = |position| match self.hit_at(position) {
+            Some(Hit::Surface(_, found, origin)) if found == surface => Some(origin),
+            _ => None,
+        };
+        let target = origin_at(self.pointer.current_location()).map(|origin| origin + place);
+        if let Some(target) = target.filter(|target| origin_at(*target).is_some()) {
+            self.pointer_moved(target, InputTime::now());
+        }
+    }
+}

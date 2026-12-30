@@ -2,6 +2,7 @@
 
 use smithay::{
     desktop::{Window, WindowSurfaceType, space::SpaceElement},
+    output::Output,
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel::State as ToplevelFlag,
         wayland_server::protocol::wl_surface::WlSurface,
@@ -55,6 +56,14 @@ impl Compositor {
         self.visible_windows()
             .rfind(|managed| self.is_on_main_screen(managed))
             .is_some_and(|managed| managed.placement == Placement::Fullscreen)
+    }
+
+    /// Returns whether a screen shows nothing but one window, so its program can set the pace.
+    pub(crate) fn has_one_window_only(&self, output: &Output) -> bool {
+        let front = self
+            .visible_windows()
+            .rfind(|managed| self.output_of(managed) == Some(output));
+        !self.is_locked && front.is_some_and(|managed| managed.placement == Placement::Fullscreen)
     }
 
     pub(crate) fn visible_windows(&self) -> impl DoubleEndedIterator<Item = &ManagedWindow> {

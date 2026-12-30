@@ -1,6 +1,6 @@
 //! Shows the desktop in a window of another desktop.
 
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use smithay::{
     backend::{
@@ -15,9 +15,11 @@ use smithay::{
             LoopSignal,
             timer::{TimeoutAction, Timer},
         },
+        wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind as FrameKind,
         winit::cursor::Cursor,
     },
-    utils::{Physical, Size, Transform},
+    utils::{Clock, Monotonic, Physical, Size, Transform},
+    wayland::presentation::Refresh,
 };
 use tracing::{error, warn};
 
@@ -112,6 +114,7 @@ impl NestedBackend {
         }
         state.input.needs_redraw = false;
         self.is_waiting = true;
+        let started = Instant::now();
         self.show_cursor(&state.cursor);
         let output = &self.output;
         let buffer_age = self.graphics.buffer_age().unwrap_or(REDRAW_EVERYTHING);
@@ -124,25 +127,31 @@ impl NestedBackend {
                 let elements = state.scene(renderer, output, true);
                 damage
                     .render_output(renderer, &mut framebuffer, buffer_age, &elements, BACKDROP)
-                    .map(|result| result.damage.cloned())
+                    .map(|result| result.damage.cloned().map(|damage| (damage, result.states)))
                     .map_err(|error| error.to_string())
             });
         match drawn {
-            Ok(Some(damage)) => {
+            Ok(Some((damage, drawn))) => {
                 if let Err(error) = self.graphics.submit(Some(&damage)) {
                     warn!(%error, "Could not show a frame");
                 }
+                let now = Clock::<Monotonic>::new().now();
+                let refresh = Refresh::fixed(FRAME_TIME);
+                state
+                    .frame_listeners(&self.output, &drawn)
+                    .presented(now, refresh, 0, FrameKind::empty());
             }
             Ok(None) => {}
             Err(error) => warn!(error, "Could not draw a frame"),
         }
         state.send_frames(&self.output);
+        state.release_pictures(&self.output);
         if state.is_shell_animating() {
             state.queue_redraw();
         }
         let next_frame = state
             .handle
-            .insert_source(Timer::from_duration(FRAME_TIME), |_, (), state| {
+            .insert_source(Timer::from_deadline(started + FRAME_TIME), |_, (), state| {
                 if let Some(Backend::Nested(backend)) = &mut state.backend {
                     backend.is_waiting = false;
                 }

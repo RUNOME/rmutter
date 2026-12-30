@@ -69,6 +69,8 @@ pub struct ScreenPreference {
     pub turn: ScreenTurn,
     /// Nothing for what the screen prefers.
     pub mode: Option<ScreenMode>,
+    /// Whether the screen keeps its pace even for a game that draws at another one.
+    pub has_fixed_refresh: bool,
 }
 
 /// Returns the largest or smallest of some edges.

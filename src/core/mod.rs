@@ -2,6 +2,7 @@
 
 pub mod arrangement;
 pub mod capture;
+pub(crate) mod controllers;
 pub mod drag;
 pub mod frame;
 mod gestures;

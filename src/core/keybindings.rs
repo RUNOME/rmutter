@@ -102,6 +102,8 @@ pub(crate) enum Shortcut {
     Restore,
     SwitchWorkspace(Step),
     MoveToWorkspace(Step),
+    /// Ends that a program gets the shortcuts of the desktop.
+    TakeShortcutsBack,
     /// Shows another virtual terminal, counted from one.
     SwitchTerminal(i32),
 }
@@ -182,6 +184,7 @@ fn super_shortcut(modifiers: &ModifiersState, key: Keysym) -> Option<Shortcut> {
         return Some(Shortcut::Shell(ShellAction::OpenPinned(place)));
     }
     Some(match key {
+        Keysym::Escape => Shortcut::TakeShortcutsBack,
         Keysym::d => Shortcut::ShowDesktop,
         Keysym::s => Shortcut::Shell(ShellAction::ToggleSystemMenu),
         Keysym::v | Keysym::n => Shortcut::Shell(ShellAction::ToggleMessages),

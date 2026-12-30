@@ -102,6 +102,9 @@ pub trait Shell {
 
     fn action(&mut self, compositor: &mut Compositor, action: ShellAction);
 
+    /// Hears that a program gets the shortcuts of the desktop until the user presses Super and Escape.
+    fn shortcuts_given(&mut self, _compositor: &mut Compositor) {}
+
     /// Returns whether X11 programs may run here.
     fn allows_x11(&self) -> bool {
         true
