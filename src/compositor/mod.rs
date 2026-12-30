@@ -121,6 +121,24 @@ impl View {
 }
 
 impl Compositor {
+    /// Returns the pointer as if it were at another place, which the shell sees.
+    pub(crate) fn pointer_at(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        output: &Output,
+        place: Point<f64, Logical>,
+    ) -> Vec<SceneElement> {
+        let place = place + self.screen().loc.to_f64();
+        let shift = self.pointer.current_location() - place;
+        let view = View {
+            origin: area_of(output).loc + shift.to_i32_round(),
+            scale: output.current_scale().fractional_scale(),
+        };
+        let mut elements = Vec::new();
+        self.add_pointer_pictures(renderer, view, &mut elements);
+        elements
+    }
+
     /// Returns everything on one screen, front to back.
     pub(crate) fn scene(
         &mut self,

@@ -33,12 +33,14 @@ pub struct Picture {
 
 impl Compositor {
     /// Hands a picture of the screen at a position the shell sees to the shell as soon as nothing else is drawn.
-    pub fn take_picture(&mut self, position: Point<f64, Logical>) {
+    ///
+    /// The pointer is only on the picture if there is a place for it.
+    pub fn take_picture(&mut self, position: Point<f64, Logical>, pointer: Option<Point<f64, Logical>>) {
         self.handle.insert_idle(move |state| {
             let Some(mut backend) = state.backend.take() else {
                 return;
             };
-            let picture = state.draw_picture(backend.renderer(), position);
+            let picture = state.draw_picture(backend.renderer(), position, pointer);
             state.backend = Some(backend);
             if let Err(error) = &picture {
                 warn!(%error, "Could not take a picture of the screen");
@@ -52,6 +54,7 @@ impl Compositor {
         &mut self,
         renderer: &mut GlesRenderer,
         position: Point<f64, Logical>,
+        pointer: Option<Point<f64, Logical>>,
     ) -> Result<Picture, Box<dyn std::error::Error>> {
         let output = self
             .output_at(position + self.screen().loc.to_f64())
@@ -61,7 +64,8 @@ impl Compositor {
         let scale = output.current_scale().fractional_scale();
         let size = output.current_transform().transform_size(mode.size);
         let (width_px, height_px) = size_px(size)?;
-        let elements = self.scene(renderer, &output, false);
+        let mut elements = pointer.map_or_else(Vec::new, |place| self.pointer_at(renderer, &output, place));
+        elements.extend(self.scene(renderer, &output, false));
         let mut texture = create_texture(renderer, size)?;
         let mut damage = OutputDamageTracker::new(size, scale, Transform::Normal);
         let mut pixels_rgba = Vec::new();
