@@ -44,6 +44,11 @@ pub trait Shell {
     /// Returns the space at the screen edges that windows leave free.
     fn insets(&self) -> Insets;
 
+    /// Returns the space at the edges of the screens without the panel that windows leave free.
+    fn other_insets(&self) -> Insets {
+        Insets::default()
+    }
+
     /// Returns everything on the main screen, front to back.
     fn paint(&mut self, compositor: &mut Compositor, screen: rtk::Size, scale: f32) -> Vec<Actor>;
 

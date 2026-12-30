@@ -199,6 +199,18 @@ impl Compositor {
         self.other_outputs.is_empty() || self.output_of(managed) == self.output.as_ref()
     }
 
+    /// Returns whether a window belongs to a screen, given as the area the shell sees.
+    pub fn is_on_screen(&self, managed: &ManagedWindow, screen: Area) -> bool {
+        self.seen_by_shell(self.screen_of(managed)) == screen
+    }
+
+    /// Returns the areas of all screens the way the shell sees them, starting with the main one.
+    pub fn screens_for_shell(&self) -> Vec<Area> {
+        self.outputs()
+            .map(|output| self.seen_by_shell(area_of(output)))
+            .collect()
+    }
+
     /// Returns an area the way the shell sees it, where the main screen starts at zero.
     pub(crate) fn seen_by_shell(&self, area: Area) -> Area {
         Rectangle::new(area.loc - self.screen().loc, area.size)

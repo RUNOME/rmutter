@@ -73,6 +73,8 @@ pub enum ShellAction {
     Lock,
     Media(MediaKey),
     TakePicture(PicturePart),
+    /// Asks what to record, or ends the recording.
+    RecordScreen,
     /// The list of messages with the calendar.
     ToggleMessages,
     ToggleSystemMenu,
@@ -156,6 +158,7 @@ pub(crate) fn shortcut(modifiers: &ModifiersState, typed: Keysym, key: Keysym) -
             Keysym::Right => Step::Next,
             Keysym::Delete => return Some(Shortcut::Shell(ShellAction::LogOut)),
             Keysym::t => return Some(Shortcut::Shell(ShellAction::OpenTerminal)),
+            Keysym::r if modifiers.shift => return Some(Shortcut::Shell(ShellAction::RecordScreen)),
             _ => return None,
         };
         return Some(workspace_shortcut(modifiers, step));

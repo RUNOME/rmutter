@@ -59,7 +59,7 @@ impl From<Mode> for ScreenMode {
 }
 
 /// What the user chose for one screen.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct ScreenPreference {
     /// The name of the connector, such as `HDMI-A-1`.
     pub name: String,
@@ -69,6 +69,8 @@ pub struct ScreenPreference {
     pub turn: ScreenTurn,
     /// Nothing for what the screen prefers.
     pub mode: Option<ScreenMode>,
+    /// How large everything is drawn, or nothing for what the desktop chooses.
+    pub scale: Option<f64>,
     /// Whether the screen keeps its pace even for a game that draws at another one.
     pub has_fixed_refresh: bool,
 }

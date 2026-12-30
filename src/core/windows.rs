@@ -53,8 +53,13 @@ impl Compositor {
 
     /// Returns whether a window covers the whole main screen on the workspace in view.
     pub fn has_fullscreen_window(&self) -> bool {
+        self.is_covered(self.seen_by_shell(self.screen()))
+    }
+
+    /// Returns whether a window covers a whole screen, given as the area the shell sees.
+    pub fn is_covered(&self, screen: Rectangle<i32, Logical>) -> bool {
         self.visible_windows()
-            .rfind(|managed| self.is_on_main_screen(managed))
+            .rfind(|managed| self.is_on_screen(managed, screen))
             .is_some_and(|managed| managed.placement == Placement::Fullscreen)
     }
 

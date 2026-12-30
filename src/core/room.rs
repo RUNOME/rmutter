@@ -37,17 +37,25 @@ fn moved_into(frame: Area, room: Area, min_size: Option<Size<i32, Logical>>) -> 
     Rectangle::new(place.into(), size)
 }
 
+/// On which screens windows have less space than before.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct LessRoom {
+    pub on_main: bool,
+    pub elsewhere: bool,
+}
+
 impl Compositor {
-    /// Fits the windows of the main screen after the free space on it changed.
-    pub(super) fn room_changed(&mut self, has_less_room: bool) {
-        let screen = self.screen();
-        let room = self.work_area(screen);
-        let is_here: Vec<bool> = self
-            .windows
-            .iter()
-            .map(|managed| self.screen_of(managed) == screen)
-            .collect();
-        for (managed, _) in self.windows.iter_mut().zip(is_here).filter(|(_, is_here)| *is_here) {
+    /// Fits the windows after the free space on the screens changed.
+    pub(super) fn room_changed(&mut self, less_room: LessRoom) {
+        let main = self.screen();
+        let screens: Vec<Area> = self.windows.iter().map(|managed| self.screen_of(managed)).collect();
+        let rooms: Vec<Area> = screens.iter().map(|screen| self.work_area(*screen)).collect();
+        for (managed, (screen, room)) in self.windows.iter_mut().zip(screens.into_iter().zip(rooms)) {
+            let has_less_room = if screen == main {
+                less_room.on_main
+            } else {
+                less_room.elsewhere
+            };
             if let Some(area) = placed_area(managed.placement, room, screen) {
                 managed.location = area.loc;
                 apply_placement(managed, Some(area.size));

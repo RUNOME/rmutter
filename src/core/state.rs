@@ -35,8 +35,9 @@ use smithay::{
 use tracing::{info, warn};
 
 use super::{
-    drag::Drag, input::InputState, placement::Insets, preferences::Preferences, screens::area_of, sharing::Sharing,
-    shell::Shell, shell_text::ShellText, window::ManagedWindow, window::WindowId, workspaces::Workspaces,
+    drag::Drag, input::InputState, placement::Insets, preferences::Preferences, room::LessRoom, screens::area_of,
+    sharing::Sharing, shell::Shell, shell_text::ShellText, window::ManagedWindow, window::WindowId,
+    workspaces::Workspaces,
 };
 use crate::{
     backends::{Backend, Display as Target, native::NativeBackend, nested::NestedBackend},
@@ -141,6 +142,8 @@ pub struct Compositor {
     is_ready: bool,
     waker: Waker,
     insets: Insets,
+    /// The free space on the screens without the panel.
+    other_insets: Insets,
     /// The windows that went away to show the desktop.
     pub(super) hidden_for_desktop: Vec<WindowId>,
     children: Vec<Child>,
@@ -251,6 +254,7 @@ impl Compositor {
             sharing: Sharing::default(),
             forced_scale: None,
             insets: shell.insets(),
+            other_insets: shell.other_insets(),
             hidden_for_desktop: Vec::new(),
             shell: Some(shell),
             x11: X11::default(),
@@ -270,11 +274,15 @@ impl Compositor {
     pub(crate) fn with_shell<T>(&mut self, call: impl FnOnce(&mut dyn Shell, &mut Compositor) -> T) -> Option<T> {
         let mut shell = self.shell.take()?;
         let result = call(shell.as_mut(), self);
-        let insets = shell.insets();
+        let (insets, other_insets) = (shell.insets(), shell.other_insets());
         let before = std::mem::replace(&mut self.insets, insets);
-        if before != insets {
-            let has_less_room = insets.is_tighter_than(before);
-            self.handle.insert_idle(move |state| state.room_changed(has_less_room));
+        let before_elsewhere = std::mem::replace(&mut self.other_insets, other_insets);
+        if before != insets || before_elsewhere != other_insets {
+            let less_room = LessRoom {
+                on_main: insets.is_tighter_than(before),
+                elsewhere: other_insets.is_tighter_than(before_elsewhere),
+            };
+            self.handle.insert_idle(move |state| state.room_changed(less_room));
             self.waker.wake();
         }
         self.shell = Some(shell);
@@ -344,7 +352,7 @@ impl Compositor {
         if screen == self.screen() {
             self.insets.within(screen)
         } else {
-            screen
+            self.other_insets.within(screen)
         }
     }
 

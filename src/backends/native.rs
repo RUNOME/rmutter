@@ -51,7 +51,6 @@ use crate::{
         arrangement::ScreenMode,
         controllers,
         preferences::Preferences,
-        screens::automatic_scale_of,
         state::{Compositor, StartError},
         warmth::{color_shares, level_table},
     },
@@ -405,11 +404,11 @@ impl NativeBackend {
         };
         let others = self.screens.iter().filter(|screen| screen.crtc != main.crtc);
         let others: Vec<_> = others.map(|screen| screen.output.clone()).collect();
-        let main_scale = Scale::Fractional(state.wanted_scale(automatic_scale_of(&main.output)));
+        let main_scale = Scale::Fractional(state.wanted_scale(&main.output, true));
         state.change_screens(|state| {
             main.output.change_current_state(None, None, Some(main_scale), None);
             for output in &others {
-                let scale = state.forced_scale.unwrap_or_else(|| automatic_scale_of(output));
+                let scale = state.wanted_scale(output, false);
                 output.change_current_state(None, None, Some(Scale::Fractional(scale)), None);
             }
             state.output = Some(main.output.clone());

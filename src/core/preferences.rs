@@ -1,13 +1,17 @@
 //! What the user chose for the screen, the pointer and the keyboard.
 
-use smithay::{input::keyboard::XkbConfig, output::Scale, reexports::input::Device};
+use smithay::{
+    input::keyboard::XkbConfig,
+    output::{Output, Scale},
+    reexports::input::Device,
+};
 use tracing::{debug, warn};
 
 use super::{arrangement::ScreenPreference, screens::automatic_scale_of, state::Compositor};
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preferences {
-    /// How large everything is drawn, or nothing for what fits the screen.
+    /// How large everything is drawn on the main screen, or nothing for what fits it.
     pub scale: Option<f64>,
     /// From -1 for the slowest pointer to 1 for the fastest.
     pub pointer_speed: f64,
@@ -112,22 +116,32 @@ impl Compositor {
         }
     }
 
-    /// Returns the scale for a main screen that would choose the given one by itself.
-    pub(crate) fn wanted_scale(&self, automatic: f64) -> f64 {
-        self.forced_scale.or(self.preferences.scale).unwrap_or(automatic)
+    /// Returns the scale the user wants for a screen, or else the one that fits it.
+    pub(crate) fn wanted_scale(&self, output: &Output, is_main: bool) -> f64 {
+        let for_main = self.preferences.scale.filter(|_| is_main);
+        self.forced_scale
+            .or(self.preferences.screen(&output.name()).scale)
+            .or(for_main)
+            .unwrap_or_else(|| automatic_scale_of(output))
     }
 
-    /// Draws the main screen in the size the user chose.
+    /// Draws the screens in the sizes the user chose.
     fn update_scale(&mut self) {
-        let Some(output) = self.output.clone() else {
-            return;
-        };
-        let scale = self.wanted_scale(automatic_scale_of(&output));
-        if output.current_scale().fractional_scale() == scale {
+        let is_main = |output: &Output| self.output.as_ref() == Some(output);
+        let changed: Vec<(Output, f64)> = self
+            .outputs()
+            .map(|output| (output.clone(), self.wanted_scale(output, is_main(output))))
+            .filter(|(output, scale)| output.current_scale().fractional_scale() != *scale)
+            .collect();
+        if changed.is_empty() {
             return;
         }
-        debug!(scale, "Changing the scale");
-        self.change_screens(|_| output.change_current_state(None, None, Some(Scale::Fractional(scale)), None));
+        debug!(?changed, "Changing the scale");
+        self.change_screens(|_| {
+            for (output, scale) in changed {
+                output.change_current_state(None, None, Some(Scale::Fractional(scale)), None);
+            }
+        });
         self.center_pointer();
     }
 }

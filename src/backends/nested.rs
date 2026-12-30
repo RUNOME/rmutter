@@ -75,7 +75,7 @@ impl NestedBackend {
         output.change_current_state(
             Some(size),
             Some(Transform::Flipped180),
-            Some(Scale::Fractional(state.wanted_scale(1.0))),
+            Some(Scale::Fractional(state.wanted_scale(&output, true))),
             Some((0, 0).into()),
         );
         output.set_preferred(size);
