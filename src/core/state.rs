@@ -126,6 +126,8 @@ pub struct Compositor {
     pub(crate) last_window_id: u64,
     pub(crate) workspaces: Workspaces,
     pub(crate) preferences: Preferences,
+    /// The color of the screens in the evening, or nothing for the usual one.
+    pub(crate) warmth_kelvin: Option<u32>,
     pub(crate) sharing: Sharing,
     /// The scale from the command line.
     pub(crate) forced_scale: Option<f64>,
@@ -245,6 +247,7 @@ impl Compositor {
             last_window_id: 0,
             workspaces: Workspaces::default(),
             preferences: Preferences::default(),
+            warmth_kelvin: None,
             sharing: Sharing::default(),
             forced_scale: None,
             insets: shell.insets(),

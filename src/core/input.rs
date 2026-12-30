@@ -646,7 +646,8 @@ impl Compositor {
             managed.anchor = None;
             managed.tell_x11_place();
         }
-        self.input.snap = snap_target(position, work_area);
+        let has_active_edges = self.preferences.has_active_edges;
+        self.input.snap = snap_target(position, work_area).filter(|_| has_active_edges);
     }
 
     /// Gives a window its own size back and keeps it under the pointer.

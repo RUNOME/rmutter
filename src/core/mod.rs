@@ -21,6 +21,7 @@ pub mod shell;
 pub(crate) mod shell_text;
 pub mod state;
 mod touch;
+pub(crate) mod warmth;
 pub mod window;
 pub mod windows;
 pub mod workspaces;

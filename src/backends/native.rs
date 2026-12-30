@@ -28,7 +28,7 @@ use smithay::{
         calloop::timer::{TimeoutAction, Timer},
         drm::{
             Device as _,
-            control::{Mode as DrmMode, ModeFlags, ModeTypeFlags, connector, crtc},
+            control::{Device as _, Mode as DrmMode, ModeFlags, ModeTypeFlags, connector, crtc},
         },
         input::{Device as InputDevice, DeviceCapability, Libinput},
         rustix::fs::OFlags,
@@ -53,6 +53,7 @@ use crate::{
         preferences::Preferences,
         screens::automatic_scale_of,
         state::{Compositor, StartError},
+        warmth::{color_shares, level_table},
     },
     wayland::timing::frame_time,
 };
@@ -194,6 +195,25 @@ impl NativeBackend {
         }
     }
 
+    /// Gives all screens the color the user wants for this time of the day.
+    pub fn show_warmth(&self, state: &Compositor) {
+        if !self.is_active {
+            return;
+        }
+        let device = self.manager.device();
+        for screen in &self.screens {
+            let crtc = screen.drm_output.crtc();
+            let changed = device.get_crtc(crtc).and_then(|info| {
+                let length = info.gamma_length() as usize;
+                let [red, green, blue] = color_shares(state.warmth_kelvin).map(|share| level_table(length, share));
+                device.set_gamma(crtc, &red, &green, &blue)
+            });
+            if let Err(error) = changed {
+                warn!(%error, name = screen.output.name(), "The screen keeps its colors");
+            }
+        }
+    }
+
     pub fn show_leds(&mut self, leds: LedState) {
         for keyboard in &mut self.keyboards {
             keyboard.led_update(leds.into());
@@ -290,6 +310,7 @@ impl NativeBackend {
             self.set_up_screen(state, index);
         }
         self.spread_desktop(state);
+        self.show_warmth(state);
         state.queue_redraw();
     }
 

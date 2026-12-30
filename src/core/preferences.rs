@@ -14,6 +14,8 @@ pub struct Preferences {
     /// Whether content follows the fingers on a touchpad.
     pub has_natural_scrolling: bool,
     pub has_tap_to_click: bool,
+    /// Whether windows fill a part of the screen when they are dragged to its edge.
+    pub has_active_edges: bool,
     /// Names of a layout and its variant, where nothing means the one of the computer.
     pub keyboard_layout: (String, String),
     /// The command of the program that helps to type other languages, or nothing for none.
@@ -29,6 +31,7 @@ impl Default for Preferences {
             pointer_speed: 0.0,
             has_natural_scrolling: true,
             has_tap_to_click: true,
+            has_active_edges: true,
             keyboard_layout: (String::new(), String::new()),
             input_method: Vec::new(),
             screens: Vec::new(),
