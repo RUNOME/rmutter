@@ -70,6 +70,11 @@ pub(crate) fn automatic_scale_of(output: &Output) -> f64 {
     automatic_scale(width_px, output.physical_properties().size.w)
 }
 
+/// Returns whether a connector belongs to the screen of a laptop or tablet.
+pub fn is_built_in(name: &str) -> bool {
+    ["eDP", "LVDS", "DSI"].iter().any(|kind| name.starts_with(kind))
+}
+
 /// Returns the part of the desktop a screen shows, in logical pixels.
 pub(crate) fn area_of(output: &Output) -> Area {
     let scale = output.current_scale().fractional_scale();

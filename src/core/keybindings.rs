@@ -21,6 +21,39 @@ pub enum MediaKey {
     NextTrack,
     PreviousTrack,
     Stop,
+    /// Switches the touchpad off and on.
+    Touchpad,
+    TouchpadOn,
+    TouchpadOff,
+    KeyboardLightUp,
+    KeyboardLightDown,
+    /// Switches the light of the keyboard off and on.
+    KeyboardLight,
+}
+
+/// Keys that open a kind of program.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum LaunchKey {
+    Files,
+    Browser,
+    Mail,
+    Calculator,
+    Settings,
+    Player,
+}
+
+impl LaunchKey {
+    fn from_keysym(key: Keysym) -> Option<Self> {
+        Some(match key {
+            Keysym::XF86_Explorer | Keysym::XF86_MyComputer => LaunchKey::Files,
+            Keysym::XF86_WWW | Keysym::XF86_HomePage => LaunchKey::Browser,
+            Keysym::XF86_Mail => LaunchKey::Mail,
+            Keysym::XF86_Calculator => LaunchKey::Calculator,
+            Keysym::XF86_Tools => LaunchKey::Settings,
+            Keysym::XF86_AudioMedia => LaunchKey::Player,
+            _ => return None,
+        })
+    }
 }
 
 impl MediaKey {
@@ -36,6 +69,12 @@ impl MediaKey {
             Keysym::XF86_AudioNext => MediaKey::NextTrack,
             Keysym::XF86_AudioPrev => MediaKey::PreviousTrack,
             Keysym::XF86_AudioStop => MediaKey::Stop,
+            Keysym::XF86_TouchpadToggle => MediaKey::Touchpad,
+            Keysym::XF86_TouchpadOn => MediaKey::TouchpadOn,
+            Keysym::XF86_TouchpadOff => MediaKey::TouchpadOff,
+            Keysym::XF86_KbdBrightnessUp => MediaKey::KeyboardLightUp,
+            Keysym::XF86_KbdBrightnessDown => MediaKey::KeyboardLightDown,
+            Keysym::XF86_KbdLightOnOff => MediaKey::KeyboardLight,
             _ => return None,
         })
     }
@@ -44,7 +83,12 @@ impl MediaKey {
     pub(crate) fn repeats(self) -> bool {
         matches!(
             self,
-            MediaKey::VolumeUp | MediaKey::VolumeDown | MediaKey::BrightnessUp | MediaKey::BrightnessDown
+            MediaKey::VolumeUp
+                | MediaKey::VolumeDown
+                | MediaKey::BrightnessUp
+                | MediaKey::BrightnessDown
+                | MediaKey::KeyboardLightUp
+                | MediaKey::KeyboardLightDown
         )
     }
 }
@@ -85,6 +129,9 @@ pub enum ShellAction {
     /// Opens an application of the dash, counted from zero.
     OpenPinned(usize),
     OpenTerminal,
+    Launch(LaunchKey),
+    /// Shows the keyboard on the screen after a finger pulled it up.
+    ShowKeyboard,
     /// Another workspace came into view.
     WorkspaceChanged,
 }
@@ -130,6 +177,9 @@ pub(crate) fn shortcut(modifiers: &ModifiersState, typed: Keysym, key: Keysym) -
     }
     if let Some(media) = MediaKey::from_keysym(typed) {
         return Some(Shortcut::Shell(ShellAction::Media(media)));
+    }
+    if let Some(launch) = LaunchKey::from_keysym(typed) {
+        return Some(Shortcut::Shell(ShellAction::Launch(launch)));
     }
     if key == Keysym::Print {
         let part = match (modifiers.alt, modifiers.shift) {
@@ -191,6 +241,8 @@ fn super_shortcut(modifiers: &ModifiersState, key: Keysym) -> Option<Shortcut> {
     Some(match key {
         Keysym::Escape => Shortcut::TakeShortcutsBack,
         Keysym::d => Shortcut::ShowDesktop,
+        Keysym::e => Shortcut::Shell(ShellAction::Launch(LaunchKey::Files)),
+        Keysym::i | Keysym::comma => Shortcut::Shell(ShellAction::Launch(LaunchKey::Settings)),
         Keysym::s => Shortcut::Shell(ShellAction::ToggleSystemMenu),
         Keysym::v | Keysym::n => Shortcut::Shell(ShellAction::ToggleMessages),
         Keysym::a => Shortcut::Shell(ShellAction::ToggleAppGrid),

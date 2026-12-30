@@ -35,8 +35,17 @@ use smithay::{
 use tracing::{info, warn};
 
 use super::{
-    drag::Drag, input::InputState, placement::Insets, preferences::Preferences, room::LessRoom, screens::area_of,
-    sharing::Sharing, shell::Shell, shell_text::ShellText, window::ManagedWindow, window::WindowId,
+    drag::Drag,
+    input::InputState,
+    placement::Insets,
+    preferences::{KeyRepeat, Preferences, repeat_info},
+    room::LessRoom,
+    screens::area_of,
+    sharing::Sharing,
+    shell::Shell,
+    shell_text::ShellText,
+    window::ManagedWindow,
+    window::WindowId,
     workspaces::Workspaces,
 };
 use crate::{
@@ -46,8 +55,6 @@ use crate::{
     x11::X11,
 };
 
-const KEY_REPEAT_DELAY_MS: i32 = 500;
-const KEY_REPEATS_PER_SECOND: i32 = 30;
 /// How often finished programs are collected.
 const CHILD_CHECK_INTERVAL: Duration = Duration::from_secs(5);
 
@@ -104,6 +111,8 @@ pub struct Compositor {
     pub(crate) signal: LoopSignal,
     socket_name: String,
     pub(crate) backend: Option<Backend>,
+    /// Whether the lid of a laptop covers its screen.
+    pub(crate) is_lid_closed: bool,
     /// The main screen, which has the panel and the workspaces.
     pub(crate) output: Option<Output>,
     /// The other screens from left to right.
@@ -210,8 +219,9 @@ impl Compositor {
         let mut protocols = Protocols::new(&display_handle, &handle);
         let mut seat = protocols.seat.new_wl_seat(&display_handle, "seat0");
         let pointer = seat.add_pointer();
+        let (repeats, repeat_delay_ms) = repeat_info(Some(KeyRepeat::default()));
         let keyboard = seat
-            .add_keyboard(XkbConfig::default(), KEY_REPEAT_DELAY_MS, KEY_REPEATS_PER_SECOND)
+            .add_keyboard(XkbConfig::default(), repeat_delay_ms, repeats)
             .map_err(|error| StartError::new("load the keyboard layout", error))?;
         let socket_name = listen(display, &handle)?;
         let timer = Timer::from_duration(CHILD_CHECK_INTERVAL);
@@ -232,6 +242,7 @@ impl Compositor {
             signal: event_loop.get_signal(),
             socket_name,
             backend: None,
+            is_lid_closed: false,
             output: None,
             other_outputs: Vec::new(),
             protocols,

@@ -8,7 +8,7 @@ use smithay::{
 
 use super::{
     capture::Picture, frame::TitleBar, input::MouseButton, keybindings::ShellAction, placement::Insets,
-    state::Compositor, window::WindowId,
+    state::Compositor, swipe::Swipe, window::WindowId,
 };
 use crate::compositor::{Actor, Texture};
 
@@ -92,6 +92,17 @@ pub trait Shell {
     fn show_menu(&mut self, _compositor: &mut Compositor, _place: MenuPlace, _position: rtk::Point) {}
 
     fn finger_up(&mut self, _compositor: &mut Compositor, _finger: Finger) {}
+
+    /// Returns whether one finger on a touchscreen swipes here instead of dragging something.
+    fn swipes_with_one_finger(&self, _position: rtk::Point) -> bool {
+        false
+    }
+
+    /// Follows several fingers that swipe over the desktop.
+    fn swiped(&mut self, _compositor: &mut Compositor, _swipe: Swipe) {}
+
+    /// Forgets what a button or finger went down on, because it turned out to mean something else.
+    fn press_taken_back(&mut self) {}
 
     /// Scrolls by a number of wheel notches and returns whether the shell used it.
     fn scrolled(&mut self, compositor: &mut Compositor, position: rtk::Point, notches: f64) -> bool;

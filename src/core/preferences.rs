@@ -1,5 +1,7 @@
 //! What the user chose for the screen, the pointer and the keyboard.
 
+use std::time::Duration;
+
 use smithay::{
     input::keyboard::XkbConfig,
     output::{Output, Scale},
@@ -7,17 +9,52 @@ use smithay::{
 };
 use tracing::{debug, warn};
 
-use super::{arrangement::ScreenPreference, screens::automatic_scale_of, state::Compositor};
+use super::{
+    arrangement::ScreenPreference,
+    pointers::{self, MousePreferences, TouchpadPreferences},
+    screens::automatic_scale_of,
+    state::Compositor,
+};
+
+/// How a held key does the same again.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyRepeat {
+    pub delay: Duration,
+    pub interval: Duration,
+}
+
+/// How long a key is held before it repeats.
+const USUAL_REPEAT_DELAY: Duration = Duration::from_millis(500);
+/// Thirty letters in a second.
+const USUAL_REPEAT_INTERVAL: Duration = Duration::from_millis(33);
+
+impl Default for KeyRepeat {
+    fn default() -> Self {
+        Self {
+            delay: USUAL_REPEAT_DELAY,
+            interval: USUAL_REPEAT_INTERVAL,
+        }
+    }
+}
+
+/// Returns repeats in one second and the delay in milliseconds, where no repeats stand for never.
+pub(crate) fn repeat_info(repeat: Option<KeyRepeat>) -> (i32, i32) {
+    let shown = repeat.unwrap_or_default();
+    let delay_ms = i32::try_from(shown.delay.as_millis()).unwrap_or(i32::MAX);
+    let rate = repeat.map_or(0.0, |repeat| 1.0 / repeat.interval.as_secs_f64());
+    (rate.round() as i32, delay_ms)
+}
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct Preferences {
     /// How large everything is drawn on the main screen, or nothing for what fits it.
     pub scale: Option<f64>,
-    /// From -1 for the slowest pointer to 1 for the fastest.
-    pub pointer_speed: f64,
-    /// Whether content follows the fingers on a touchpad.
-    pub has_natural_scrolling: bool,
-    pub has_tap_to_click: bool,
+    pub mouse: MousePreferences,
+    pub touchpad: TouchpadPreferences,
+    /// Whether the right button is the main one.
+    pub is_left_handed: bool,
+    /// Nothing when a held key acts only once.
+    pub key_repeat: Option<KeyRepeat>,
     /// Whether windows fill a part of the screen when they are dragged to its edge.
     pub has_active_edges: bool,
     /// Names of a layout and its variant, where nothing means the one of the computer.
@@ -32,9 +69,10 @@ impl Default for Preferences {
     fn default() -> Self {
         Self {
             scale: None,
-            pointer_speed: 0.0,
-            has_natural_scrolling: true,
-            has_tap_to_click: true,
+            mouse: MousePreferences::default(),
+            touchpad: TouchpadPreferences::default(),
+            is_left_handed: false,
+            key_repeat: Some(KeyRepeat::default()),
             has_active_edges: true,
             keyboard_layout: (String::new(), String::new()),
             input_method: Vec::new(),
@@ -46,20 +84,7 @@ impl Default for Preferences {
 impl Preferences {
     /// Sets up a mouse or touchpad, as far as the device allows it.
     pub(crate) fn apply_to(&self, device: &mut Device) {
-        let is_touchpad = device.config_tap_finger_count() > 0;
-        let mut results = Vec::new();
-        if is_touchpad {
-            results.push(device.config_tap_set_enabled(self.has_tap_to_click));
-            if device.config_scroll_has_natural_scroll() {
-                results.push(device.config_scroll_set_natural_scroll_enabled(self.has_natural_scrolling));
-            }
-        }
-        if device.config_accel_is_available() {
-            results.push(device.config_accel_set_speed(self.pointer_speed));
-        }
-        for error in results.into_iter().filter_map(Result::err) {
-            warn!(?error, name = %device.name(), "Could not set up an input device");
-        }
+        pointers::set_up(device, &self.mouse, &self.touchpad, self.is_left_handed);
     }
 }
 
@@ -83,12 +108,17 @@ impl Compositor {
         }
         let has_new_layout = self.preferences.keyboard_layout != preferences.keyboard_layout;
         let has_new_input_method = self.preferences.input_method != preferences.input_method;
+        let has_new_repeat = self.preferences.key_repeat != preferences.key_repeat;
         let has_new_screens = self.preferences.screens != preferences.screens;
         self.preferences = preferences;
         // The shell can call this while a frame is drawn, when the screen cannot change.
         self.handle.insert_idle(move |state| {
             if has_new_layout {
                 state.load_keyboard_layout();
+            }
+            if has_new_repeat {
+                let (rate, delay_ms) = repeat_info(state.preferences.key_repeat);
+                state.keyboard.change_repeat_info(rate, delay_ms);
             }
             if has_new_input_method {
                 state.start_input_method();
@@ -143,5 +173,16 @@ impl Compositor {
             }
         });
         self.center_pointer();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn programs_hear_how_often_a_held_key_repeats() {
+        assert_eq!(repeat_info(Some(KeyRepeat::default())), (30, 500));
+        assert_eq!(repeat_info(None), (0, 500));
     }
 }

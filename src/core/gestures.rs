@@ -10,40 +10,35 @@ use smithay::{
         GesturePinchEndEvent as PinchEnd, GesturePinchUpdateEvent as PinchUpdate, GestureSwipeBeginEvent as SwipeBegin,
         GestureSwipeEndEvent as SwipeEnd, GestureSwipeUpdateEvent as SwipeUpdate,
     },
-    utils::{Logical, Point, SERIAL_COUNTER},
+    utils::SERIAL_COUNTER,
 };
 
 use super::{
-    keybindings::{ShellAction, Shortcut},
     state::Compositor,
-    workspaces::Step,
+    swipe::{Swipe, SwipeTracker},
 };
 
 /// Fewer fingers belong to the program under the pointer.
-const DESKTOP_FINGERS: u32 = 3;
-const MIN_SWIPE_PX: f64 = 80.0;
-
-/// Returns what a finished swipe over the desktop does.
-fn swipe_shortcut(moved: Point<f64, Logical>) -> Option<Shortcut> {
-    if moved.x.hypot(moved.y) < MIN_SWIPE_PX {
-        return None;
-    }
-    if moved.x.abs() < moved.y.abs() {
-        return Some(Shortcut::Shell(ShellAction::ToggleOverview));
-    }
-    // The workspaces follow the fingers, so a swipe to the left brings the next one.
-    let step = if moved.x < 0.0 { Step::Next } else { Step::Previous };
-    Some(Shortcut::SwitchWorkspace(step))
-}
+pub(super) const DESKTOP_FINGERS: usize = 3;
+/// How far fingers move on a touchpad for a whole workspace or view.
+const TOUCHPAD_STEP_PX: (f64, f64) = (400.0, 300.0);
 
 impl Compositor {
+    /// Lets the shell follow fingers that swipe over the desktop.
+    pub(super) fn swipe_desktop(&mut self, swipe: Option<Swipe>) {
+        if let Some(swipe) = swipe.filter(|_| !self.is_locked) {
+            self.with_shell(|shell, compositor| shell.swiped(compositor, swipe));
+            self.queue_redraw();
+        }
+    }
+
     /// Handles a gesture, or returns the event if it is none.
     pub(crate) fn follow_gesture<B: InputBackend>(&mut self, event: InputEvent<B>) {
         let pointer = self.pointer.clone();
         let serial = SERIAL_COUNTER.next_serial();
         match event {
-            InputEvent::GestureSwipeBegin { event } if event.fingers() >= DESKTOP_FINGERS => {
-                self.input.swipe = Some(Point::default());
+            InputEvent::GestureSwipeBegin { event } if event.fingers() as usize >= DESKTOP_FINGERS => {
+                self.input.swipe = Some(SwipeTracker::new(TOUCHPAD_STEP_PX.into()));
             }
             InputEvent::GestureSwipeBegin { event } => {
                 let (time, fingers) = (event.time(), event.fingers());
@@ -52,19 +47,17 @@ impl Compositor {
             InputEvent::GestureSwipeUpdate { event } => {
                 let (time, delta) = (event.time(), event.delta());
                 match &mut self.input.swipe {
-                    Some(moved) => *moved += delta,
+                    Some(swipe) => {
+                        let swipe = swipe.moved(delta, time);
+                        self.swipe_desktop(swipe);
+                    }
                     None => pointer.gesture_swipe_update(self, &SwipeUpdate { time, delta }),
                 }
             }
             InputEvent::GestureSwipeEnd { event } => {
                 let (time, cancelled) = (event.time(), event.cancelled());
                 match self.input.swipe.take() {
-                    Some(moved) if !cancelled => {
-                        if let Some(shortcut) = swipe_shortcut(moved) {
-                            self.run_shortcut(shortcut);
-                        }
-                    }
-                    Some(_) => {}
+                    Some(swipe) => self.swipe_desktop(swipe.ended(time, cancelled)),
                     None => pointer.gesture_swipe_end(
                         self,
                         &SwipeEnd {
@@ -116,19 +109,5 @@ impl Compositor {
             }
             _ => {}
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn long_swipes_switch_workspaces_or_open_the_overview() {
-        assert_eq!(swipe_shortcut((20.0, 30.0).into()), None);
-        let next = Some(Shortcut::SwitchWorkspace(Step::Next));
-        assert_eq!(swipe_shortcut((-200.0, 30.0).into()), next);
-        let overview = Some(Shortcut::Shell(ShellAction::ToggleOverview));
-        assert_eq!(swipe_shortcut((20.0, -200.0).into()), overview);
     }
 }

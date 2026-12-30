@@ -22,7 +22,10 @@ use smithay::{
         udev::{UdevBackend, UdevEvent, all_gpus, primary_gpu},
     },
     desktop::utils::OutputPresentationFeedback,
-    input::keyboard::LedState,
+    input::{
+        keyboard::LedState,
+        tablet::{TabletDescriptor, TabletSeatTrait},
+    },
     output::{Mode, Output, OutputModeSource, PhysicalProperties, Scale},
     reexports::{
         calloop::{
@@ -54,6 +57,7 @@ use crate::{
         arrangement::ScreenMode,
         controllers,
         preferences::Preferences,
+        screens::is_built_in,
         state::{Compositor, StartError},
         warmth::{color_shares, level_table},
     },
@@ -72,8 +76,6 @@ const COLOR_FORMATS: [Fourcc; 4] = [
     Fourcc::Abgr8888,
     Fourcc::Argb8888,
 ];
-/// How connectors of built-in screens are named.
-const BUILT_IN_SCREENS: [&str; 3] = ["eDP", "LVDS", "DSI"];
 
 /// A graphics card with its screens.
 struct Card {
@@ -387,14 +389,18 @@ impl NativeBackend {
         state.queue_redraw();
     }
 
-    /// Returns the screens to use, which are all of them when the user switched every one off.
+    /// Returns the screens to use, which leaves out the one of a closed laptop unless it is the only one.
     fn wanted_connections(&self, state: &Compositor) -> Vec<usize> {
         let is_on = |index: &usize| !state.preferences.screen(&self.connections[*index].name()).is_off;
-        let wanted: Vec<_> = (0..self.connections.len()).filter(is_on).collect();
-        if wanted.is_empty() {
-            return (0..self.connections.len()).collect();
-        }
-        wanted
+        let is_in_sight = |index: &usize| !state.is_lid_closed || !is_built_in(&self.connections[*index].name());
+        let on: Vec<_> = (0..self.connections.len()).filter(is_on).collect();
+        let on = if on.is_empty() {
+            (0..self.connections.len()).collect()
+        } else {
+            on
+        };
+        let in_sight: Vec<_> = on.iter().copied().filter(is_in_sight).collect();
+        if in_sight.is_empty() { on } else { in_sight }
     }
 
     fn open_and_close_screens(&mut self, state: &mut Compositor) {
@@ -471,12 +477,9 @@ impl NativeBackend {
     /// Makes the screen the user chose the main one, or else the built-in one, or the first.
     fn spread_desktop(&self, state: &mut Compositor) {
         let is_chosen = |screen: &&Screen| state.preferences.screen(&screen.output.name()).is_main;
-        let is_built_in = |screen: &&Screen| {
-            let name = screen.output.name();
-            BUILT_IN_SCREENS.iter().any(|kind| name.starts_with(kind))
-        };
+        let is_of_laptop = |screen: &&Screen| is_built_in(&screen.output.name());
         let chosen = self.screens.iter().find(is_chosen);
-        let usual = self.screens.iter().find(is_built_in).or(self.screens.first());
+        let usual = self.screens.iter().find(is_of_laptop).or(self.screens.first());
         let Some(main) = chosen.or(usual) else {
             return;
         };
@@ -877,9 +880,24 @@ impl Compositor {
                 if device.has_capability(DeviceCapability::Touch) && state.seat.get_touch().is_none() {
                     state.seat.add_touch();
                 }
+                if device.has_capability(DeviceCapability::Touch) {
+                    state.input.touchscreen_size = device.size();
+                }
+                if device.has_capability(DeviceCapability::TabletTool) {
+                    state.input.pen_tablet_size = device.size();
+                    let tablets = state.seat.tablet_seat();
+                    tablets.add_wp_tablet(&state.display, &TabletDescriptor::from(&device));
+                }
                 native.device_added(device, state.keyboard.led_state(), &state.preferences);
             }),
-            InputEvent::DeviceRemoved { device } => self.with_native(|_, native| {
+            InputEvent::DeviceRemoved { device } => self.with_native(|state, native| {
+                if device.has_capability(DeviceCapability::TabletTool) {
+                    let tablets = state.seat.tablet_seat();
+                    tablets.remove_tablet(&TabletDescriptor::from(&device));
+                    if tablets.count_tablets() == 0 {
+                        tablets.clear_tools();
+                    }
+                }
                 native.keyboards.retain(|known| *known != device);
                 native.pointers.retain(|known| *known != device);
             }),

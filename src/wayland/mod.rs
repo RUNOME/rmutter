@@ -38,6 +38,7 @@ use smithay::{
         shell::xdg::XdgShellState,
         shm::ShmState,
         single_pixel_buffer::SinglePixelBufferState,
+        tablet_manager::TabletManagerState,
         text_input::TextInputManagerState,
         viewporter::ViewporterState,
         virtual_keyboard::VirtualKeyboardManagerState,
@@ -84,6 +85,7 @@ impl Protocols {
         PresentationState::new::<Compositor>(display, Monotonic::ID as u32);
         RelativePointerManagerState::new::<Compositor>(display);
         SinglePixelBufferState::new::<Compositor>(display);
+        TabletManagerState::new::<Compositor>(display);
         TextInputManagerState::new::<Compositor>(display);
         ViewporterState::new::<Compositor>(display);
         VirtualKeyboardManagerState::new::<Compositor, _>(display, input_method::may_use_keys);

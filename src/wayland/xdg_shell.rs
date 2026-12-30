@@ -140,7 +140,7 @@ impl XdgShellHandler for Compositor {
 
     fn move_request(&mut self, surface: ToplevelSurface, _seat: WlSeat, serial: Serial) {
         if let Some(id) = self.toplevel_id(&surface)
-            && self.pointer.has_grab(serial)
+            && self.is_held_with(serial)
         {
             self.start_drag(id, DragKind::Move);
         }
@@ -148,7 +148,7 @@ impl XdgShellHandler for Compositor {
 
     fn resize_request(&mut self, surface: ToplevelSurface, _seat: WlSeat, serial: Serial, edge: ResizeEdge) {
         if let Some(id) = self.toplevel_id(&surface)
-            && self.pointer.has_grab(serial)
+            && self.is_held_with(serial)
         {
             self.start_drag(id, DragKind::Resize(edges(edge)));
         }

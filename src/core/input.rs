@@ -1,7 +1,7 @@
 //! Keyboard and pointer input.
 
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     time::{Duration, Instant},
 };
 
@@ -36,22 +36,21 @@ use super::{
     screens::middle,
     shell::{KeyPress, MenuPlace},
     state::Compositor,
+    swipe::SwipeTracker,
+    touch::SurfaceSize,
     window::{Placement, ResizeAnchor, WindowId},
     windows::Hit,
 };
 
 /// Codes of mouse buttons in Linux input events.
 pub(super) const BUTTON_LEFT: u32 = 0x110;
-const BUTTON_RIGHT: u32 = 0x111;
+pub(super) const BUTTON_RIGHT: u32 = 0x111;
 const BUTTON_MIDDLE: u32 = 0x112;
 /// One wheel notch in high resolution scroll units.
 const WHEEL_NOTCH: f64 = 120.0;
 const PIXELS_PER_NOTCH: f64 = 15.0;
 /// Longest time between the two clicks of a double click.
 const DOUBLE_CLICK_TIME: Duration = Duration::from_millis(400);
-/// How long a key is held before it repeats.
-const REPEAT_DELAY: Duration = Duration::from_millis(500);
-const REPEAT_INTERVAL: Duration = Duration::from_millis(33);
 /// Distance the pointer moves before a maximized window comes loose.
 const UNSNAP_DISTANCE_PX: f64 = 12.0;
 
@@ -107,8 +106,20 @@ pub(crate) struct InputState {
     pub has_open_touch_frame: bool,
     /// The finger that is used as a mouse.
     pub pointing_finger: Option<TouchSlot>,
-    /// How far the fingers went that swipe over the desktop.
-    pub swipe: Option<Point<f64, Logical>>,
+    /// Where every finger on the screen is.
+    pub fingers: HashMap<TouchSlot, Point<f64, Logical>>,
+    /// Whether the fingers on the screen belong to the desktop until all of them left.
+    pub is_swiping_screen: bool,
+    /// Where a finger rests and what waits for it to rest long enough.
+    pub long_press: Option<(Point<f64, Logical>, RegistrationToken)>,
+    /// The finger that may pull the keyboard up, with where it started.
+    pub pulling_finger: Option<(TouchSlot, Point<f64, Logical>)>,
+    /// The swipe of several fingers over the desktop.
+    pub swipe: Option<SwipeTracker>,
+    pub touchscreen_size: Option<SurfaceSize>,
+    pub pen_tablet_size: Option<SurfaceSize>,
+    /// The mouse button a pen holds down for a program that does not know pens.
+    pub pen_button: Option<u32>,
 }
 
 impl Default for InputState {
@@ -131,8 +142,24 @@ impl Default for InputState {
             used_fingers: HashSet::new(),
             has_open_touch_frame: false,
             pointing_finger: None,
+            fingers: HashMap::new(),
+            is_swiping_screen: false,
+            long_press: None,
+            pulling_finger: None,
             swipe: None,
+            touchscreen_size: None,
+            pen_tablet_size: None,
+            pen_button: None,
         }
+    }
+}
+
+impl InputState {
+    /// Forgets what a button went down on, so letting go does nothing.
+    pub fn forget_press(&mut self) {
+        self.pressed_frame = None;
+        self.title_click = None;
+        self.snap = None;
     }
 }
 
@@ -202,6 +229,11 @@ impl Compositor {
             InputEvent::TouchUp { event } => self.touch_up(event.slot(), event.time()),
             InputEvent::TouchFrame { .. } => self.touch_frame(),
             InputEvent::TouchCancel { .. } => self.touch_cancelled(),
+            InputEvent::TabletToolProximity { event } => self.pen_came_or_left::<B>(&event),
+            InputEvent::TabletToolAxis { event } => self.pen_moved::<B>(&event),
+            InputEvent::TabletToolTip { event } => self.pen_tip_changed::<B>(&event),
+            InputEvent::TabletToolButton { event } => self.pen_button_changed::<B>(&event),
+            InputEvent::SwitchToggle { event } => self.switch_changed::<B>(&event),
             other => self.follow_gesture(other),
         }
     }
@@ -251,14 +283,17 @@ impl Compositor {
     }
 
     fn start_repeat(&mut self, code: Keycode, key_use: KeyUse) {
-        let timer = Timer::from_duration(REPEAT_DELAY);
+        let Some(repeat) = self.preferences.key_repeat else {
+            return;
+        };
+        let timer = Timer::from_duration(repeat.delay);
         let started = self.handle.insert_source(timer, move |_, (), state| {
             if matches!(key_use, KeyUse::Shell(_)) && !state.shell_has_keyboard() {
                 state.input.repeat = None;
                 return TimeoutAction::Drop;
             }
             state.use_key(key_use);
-            TimeoutAction::ToDuration(REPEAT_INTERVAL)
+            TimeoutAction::ToDuration(repeat.interval)
         });
         match started {
             Ok(token) => self.input.repeat = Some((code, token)),
@@ -765,7 +800,7 @@ impl Compositor {
                 if let Some(steps) = event.amount_v120(axis) {
                     frame = frame.v120(axis, steps as i32);
                 }
-            } else if event.source() == AxisSource::Finger {
+            } else if event.source() == AxisSource::Finger && event.amount(axis).is_some() {
                 frame = frame.stop(axis);
             }
         }
