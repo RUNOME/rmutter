@@ -12,7 +12,7 @@ use smithay::{
 use tracing::warn;
 
 use super::{
-    drag::anchored_location,
+    drag::{DragKind, anchored_location},
     frame::{FramePart, part_at},
     keybindings::ShellAction,
     placement::{centered_over, comfortable_frame, first_position, kept_inside, opens_maximized, placed_area},
@@ -112,8 +112,16 @@ impl Compositor {
         let Some(index) = self.windows.iter().position(|managed| managed.id == id) else {
             return;
         };
+        let is_above = |managed: &ManagedWindow| managed.is_above || managed.placement == Placement::Fullscreen;
         let managed = self.windows.remove(index);
-        self.windows.push(managed);
+        let place = if is_above(&managed) {
+            self.windows.len()
+        } else {
+            // The windows that stay in front are the last ones.
+            let last_below = self.windows.iter().rposition(|other| !other.is_above);
+            last_below.map_or(0, |index| index + 1)
+        };
+        self.windows.insert(place, managed);
         let is_dialog = |other: &WindowId| self.parent_of(*other).is_some_and(|parent| parent.id == id);
         let dialogs: Vec<WindowId> = self
             .windows
@@ -461,6 +469,62 @@ impl Compositor {
             self.focus_most_recent();
         }
         self.queue_redraw();
+    }
+
+    /// Keeps a window in front of the others, or stops that.
+    pub fn set_above(&mut self, id: WindowId, is_above: bool) {
+        if let Some(managed) = self.window_mut(id) {
+            managed.is_above = is_above;
+        }
+        self.raise(id);
+        self.match_x11_stacking();
+        self.queue_redraw();
+    }
+
+    /// Lets a window follow the pointer until the next click.
+    pub fn move_with_pointer(&mut self, id: WindowId) {
+        self.activate_window(id);
+        self.start_drag(id, DragKind::Move);
+    }
+
+    /// Lets the closest corner of a window follow the pointer until the next click.
+    pub fn resize_with_pointer(&mut self, id: WindowId) {
+        self.activate_window(id);
+        let edges = self.nearest_edges(id, self.pointer.current_location());
+        self.start_drag(id, DragKind::Resize(edges));
+    }
+
+    /// Takes away every window in view, or brings those back when all are away.
+    pub fn toggle_desktop(&mut self) {
+        let in_view: Vec<WindowId> = self.visible_windows().map(|managed| managed.id).collect();
+        if !in_view.is_empty() {
+            for id in &in_view {
+                self.minimize_window(*id);
+            }
+            self.hidden_for_desktop = in_view;
+            return;
+        }
+        for id in std::mem::take(&mut self.hidden_for_desktop) {
+            if self.window(id).is_some_and(|managed| managed.is_minimized) {
+                self.activate_window(id);
+            }
+        }
+    }
+
+    /// Goes to the next window of the program in use.
+    pub(crate) fn switch_within_app(&mut self, is_backward: bool) {
+        let app_of = |id: WindowId| self.window(id).map(ManagedWindow::app_id);
+        let Some(app) = self.focused.and_then(app_of) else {
+            return;
+        };
+        let mut same: Vec<WindowId> = self.visible_windows().map(|managed| managed.id).collect();
+        same.retain(|id| app_of(*id).as_ref() == Some(&app));
+        same.sort_unstable();
+        let Some(place) = same.iter().position(|id| Some(*id) == self.focused) else {
+            return;
+        };
+        let step = if is_backward { same.len() - 1 } else { 1 };
+        self.activate_window(same[(place + step) % same.len()]);
     }
 
     pub(crate) fn step_window_workspace(&mut self, step: Step) {

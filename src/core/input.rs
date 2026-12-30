@@ -34,7 +34,7 @@ use super::{
     placement::{placed_area, snap_target},
     pointer_hold::Push,
     screens::middle,
-    shell::KeyPress,
+    shell::{KeyPress, MenuPlace},
     state::Compositor,
     window::{Placement, ResizeAnchor, WindowId},
     windows::Hit,
@@ -343,6 +343,9 @@ impl Compositor {
             (Shortcut::SwitchTerminal(number), _) => {
                 self.with_native(|_, native| native.switch_terminal(number));
             }
+            (Shortcut::ShowDesktop, _) => self.toggle_desktop(),
+            (Shortcut::SwitchWithinApp { is_backward }, _) => self.switch_within_app(is_backward),
+            (Shortcut::WindowMenu, _) => self.show_focused_menu(),
             (Shortcut::Close, Some(id)) => self.close_window(id),
             (Shortcut::Minimize, Some(id)) => self.minimize_window(id),
             (Shortcut::Place(placement), Some(id)) => self.place_window(id, placement),
@@ -397,6 +400,12 @@ impl Compositor {
         self.queue_redraw();
         let is_pressed = state == ButtonState::Pressed;
         let position = self.pointer.current_location();
+        if is_pressed && self.drag.is_some() {
+            // A menu started the drag, so a click ends it and means nothing else.
+            self.finish_drag();
+            self.input.used_buttons.insert(code);
+            return;
+        }
         if !is_pressed && self.drag.is_some() {
             self.finish_drag();
         } else if !is_pressed && self.input.pressed_frame.is_some() {
@@ -451,10 +460,20 @@ impl Compositor {
         let (id, part) = match self.hit_at(position) {
             Some(Hit::Surface(id, ..)) => (id, None),
             Some(Hit::Frame(id, part)) => (id, Some(part)),
-            Some(Hit::Popup(..)) | None => return,
+            Some(Hit::Popup(..)) => return,
+            None => {
+                if MouseButton::from_code(code) == MouseButton::Right {
+                    self.show_menu(MenuPlace::Desktop, position);
+                }
+                return;
+            }
         };
         self.activate_window(id);
         if !self.input.is_super_down {
+            if part == Some(FramePart::Title) && MouseButton::from_code(code) == MouseButton::Right {
+                self.show_menu(MenuPlace::Window(id), position);
+                return;
+            }
             if let (Some(part), MouseButton::Left) = (part, MouseButton::from_code(code)) {
                 self.frame_pressed(id, part);
             }
@@ -467,6 +486,22 @@ impl Compositor {
                 self.start_drag(id, DragKind::Resize(edges));
             }
             MouseButton::Middle | MouseButton::Other => {}
+        }
+    }
+
+    pub(crate) fn show_menu(&mut self, place: MenuPlace, position: Point<f64, Logical>) {
+        self.with_shell(|shell, compositor| {
+            let position = compositor.shell_point(position);
+            shell.show_menu(compositor, place, position);
+        });
+        self.queue_redraw();
+    }
+
+    /// Opens the menu of the window in use at its corner.
+    fn show_focused_menu(&mut self) {
+        let focused = self.focused.and_then(|id| self.window(id));
+        if let Some((id, frame)) = focused.map(|managed| (managed.id, managed.frame())) {
+            self.show_menu(MenuPlace::Window(id), frame.loc.to_f64());
         }
     }
 
@@ -528,7 +563,7 @@ impl Compositor {
     }
 
     /// Picks the corner of a window that is closest to a position.
-    fn nearest_edges(&self, id: WindowId, position: Point<f64, Logical>) -> Edges {
+    pub(super) fn nearest_edges(&self, id: WindowId, position: Point<f64, Logical>) -> Edges {
         let frame = self
             .window(id)
             .map(|managed| managed.frame().to_f64())

@@ -56,6 +56,8 @@ pub struct ManagedWindow {
     /// Set while the window makes room for the desktop.
     pub(super) pushed: Option<Pushed>,
     pub(crate) is_minimized: bool,
+    /// Whether it stays in front of the windows without this.
+    pub(crate) is_above: bool,
     /// The offset and total size of the shadows an X11 program draws around a floating window.
     x11_shadows: Rectangle<i32, Logical>,
     /// Set once the program has drawn the window.
@@ -75,6 +77,7 @@ impl ManagedWindow {
             anchor: None,
             pushed: None,
             is_minimized: false,
+            is_above: false,
             x11_shadows: Rectangle::default(),
             is_mapped: false,
         }
@@ -90,6 +93,11 @@ impl ManagedWindow {
 
     pub fn placement(&self) -> Placement {
         self.placement
+    }
+
+    /// Returns whether it stays in front of other windows.
+    pub fn is_above(&self) -> bool {
+        self.is_above
     }
 
     pub fn is_minimized(&self) -> bool {

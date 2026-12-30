@@ -11,7 +11,7 @@ use smithay::{
         wayland_protocols::xdg::shell::server::xdg_toplevel::ResizeEdge,
         wayland_server::protocol::{wl_output::WlOutput, wl_seat::WlSeat},
     },
-    utils::Serial,
+    utils::{Logical, Point, Serial},
     wayland::shell::xdg::{PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState},
 };
 use tracing::{debug, warn};
@@ -20,6 +20,7 @@ use crate::{
     core::{
         drag::{DragKind, Edges},
         screens::area_of,
+        shell::MenuPlace,
         state::Compositor,
         window::{Placement, WindowId},
     },
@@ -150,6 +151,19 @@ impl XdgShellHandler for Compositor {
             && self.pointer.has_grab(serial)
         {
             self.start_drag(id, DragKind::Resize(edges(edge)));
+        }
+    }
+
+    fn show_window_menu(
+        &mut self,
+        surface: ToplevelSurface,
+        _seat: WlSeat,
+        _serial: Serial,
+        location: Point<i32, Logical>,
+    ) {
+        if let Some(managed) = self.toplevel_id(&surface).and_then(|id| self.window(id)) {
+            let position = managed.location + location;
+            self.show_menu(MenuPlace::Window(managed.id), position.to_f64());
         }
     }
 

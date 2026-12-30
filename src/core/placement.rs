@@ -20,15 +20,23 @@ type Area = Rectangle<i32, Logical>;
 pub struct Insets {
     pub top: i32,
     pub bottom: i32,
+    pub left: i32,
+    pub right: i32,
 }
 
 impl Insets {
     pub fn within(self, screen: Area) -> Area {
+        let width = (screen.size.w - self.left - self.right).max(1);
         let height = (screen.size.h - self.top - self.bottom).max(1);
         Rectangle::new(
-            (screen.loc.x, screen.loc.y + self.top).into(),
-            (screen.size.w, height).into(),
+            (screen.loc.x + self.left, screen.loc.y + self.top).into(),
+            (width, height).into(),
         )
+    }
+
+    /// Returns whether windows have less room than with other insets.
+    pub(crate) fn is_tighter_than(self, other: Self) -> bool {
+        self.bottom > other.bottom || self.left > other.left || self.right > other.right
     }
 }
 
@@ -119,12 +127,30 @@ mod tests {
     }
 
     fn work_area() -> Area {
-        Insets { top: 32, bottom: 0 }.within(screen())
+        Insets {
+            top: 32,
+            ..Insets::default()
+        }
+        .within(screen())
     }
 
     #[test]
     fn the_work_area_starts_below_the_panel() {
         assert_eq!(work_area(), Rectangle::new((0, 32).into(), (1000, 768).into()));
+    }
+
+    #[test]
+    fn a_bar_at_the_side_moves_and_narrows_the_work_area() {
+        let insets = Insets {
+            left: 60,
+            ..Insets::default()
+        };
+        assert_eq!(
+            insets.within(screen()),
+            Rectangle::new((60, 0).into(), (940, 800).into())
+        );
+        assert!(insets.is_tighter_than(Insets::default()));
+        assert!(!Insets::default().is_tighter_than(insets));
     }
 
     #[test]

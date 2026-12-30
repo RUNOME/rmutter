@@ -72,6 +72,16 @@ pub enum ShellAction {
     Lock,
     Media(MediaKey),
     TakePicture(PicturePart),
+    /// The list of messages with the calendar.
+    ToggleMessages,
+    ToggleSystemMenu,
+    /// Asks for a command to run.
+    RunCommand,
+    /// Asks before the session ends.
+    LogOut,
+    /// Opens an application of the dash, counted from zero.
+    OpenPinned(usize),
+    OpenTerminal,
     /// Another workspace came into view.
     WorkspaceChanged,
 }
@@ -81,6 +91,12 @@ pub(crate) enum Shortcut {
     Shell(ShellAction),
     Close,
     Minimize,
+    WindowMenu,
+    ShowDesktop,
+    /// Goes through the windows of the program in use.
+    SwitchWithinApp {
+        is_backward: bool,
+    },
     Place(Placement),
     /// Goes back to the size before the window filled an area.
     Restore,
@@ -122,6 +138,11 @@ pub(crate) fn shortcut(modifiers: &ModifiersState, typed: Keysym, key: Keysym) -
         let is_backward = modifiers.shift;
         return Some(Shortcut::Shell(ShellAction::SwitchWindows { is_backward }));
     }
+    let is_above_tab = matches!(key, Keysym::grave | Keysym::dead_grave);
+    if is_above_tab && (modifiers.alt || modifiers.logo) {
+        let is_backward = modifiers.shift;
+        return Some(Shortcut::SwitchWithinApp { is_backward });
+    }
     if modifiers.logo {
         return super_shortcut(modifiers, key);
     }
@@ -129,11 +150,21 @@ pub(crate) fn shortcut(modifiers: &ModifiersState, typed: Keysym, key: Keysym) -
         let step = match key {
             Keysym::Left => Step::Previous,
             Keysym::Right => Step::Next,
+            Keysym::Delete => return Some(Shortcut::Shell(ShellAction::LogOut)),
+            Keysym::t => return Some(Shortcut::Shell(ShellAction::OpenTerminal)),
             _ => return None,
         };
         return Some(workspace_shortcut(modifiers, step));
     }
-    (modifiers.alt && key == Keysym::F4).then_some(Shortcut::Close)
+    if !modifiers.alt {
+        return None;
+    }
+    match key {
+        Keysym::F2 => Some(Shortcut::Shell(ShellAction::RunCommand)),
+        Keysym::F4 => Some(Shortcut::Close),
+        Keysym::space => Some(Shortcut::WindowMenu),
+        _ => None,
+    }
 }
 
 fn workspace_shortcut(modifiers: &ModifiersState, step: Step) -> Shortcut {
@@ -145,7 +176,15 @@ fn workspace_shortcut(modifiers: &ModifiersState, step: Step) -> Shortcut {
 }
 
 fn super_shortcut(modifiers: &ModifiersState, key: Keysym) -> Option<Shortcut> {
+    let digits = Keysym::_1.raw()..=Keysym::_9.raw();
+    if digits.contains(&key.raw()) {
+        let place = (key.raw() - digits.start()) as usize;
+        return Some(Shortcut::Shell(ShellAction::OpenPinned(place)));
+    }
     Some(match key {
+        Keysym::d => Shortcut::ShowDesktop,
+        Keysym::s => Shortcut::Shell(ShellAction::ToggleSystemMenu),
+        Keysym::v | Keysym::n => Shortcut::Shell(ShellAction::ToggleMessages),
         Keysym::a => Shortcut::Shell(ShellAction::ToggleAppGrid),
         Keysym::h => Shortcut::Minimize,
         Keysym::l => Shortcut::Shell(ShellAction::Lock),

@@ -139,6 +139,8 @@ pub struct Compositor {
     is_ready: bool,
     waker: Waker,
     insets: Insets,
+    /// The windows that went away to show the desktop.
+    pub(super) hidden_for_desktop: Vec<WindowId>,
     children: Vec<Child>,
     pub(super) input_method: Option<Client>,
     pub(crate) shell_text: ShellText,
@@ -246,6 +248,7 @@ impl Compositor {
             sharing: Sharing::default(),
             forced_scale: None,
             insets: shell.insets(),
+            hidden_for_desktop: Vec::new(),
             shell: Some(shell),
             x11: X11::default(),
             is_locked: false,
@@ -267,7 +270,7 @@ impl Compositor {
         let insets = shell.insets();
         let before = std::mem::replace(&mut self.insets, insets);
         if before != insets {
-            let has_less_room = insets.bottom > before.bottom;
+            let has_less_room = insets.is_tighter_than(before);
             self.handle.insert_idle(move |state| state.room_changed(has_less_room));
             self.waker.wake();
         }

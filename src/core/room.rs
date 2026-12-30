@@ -17,19 +17,24 @@ pub(crate) struct Pushed {
     to: Area,
 }
 
-fn bottom(area: Area) -> i32 {
-    area.loc.y + area.size.h
-}
-
-/// Moves a frame up until it ends above the bottom of an area, and makes it smaller when that is not enough.
-fn above_bottom(frame: Area, room: Area, min_height: Option<i32>) -> Area {
-    if bottom(frame) <= bottom(room) {
-        return frame;
+/// Moves a frame away from the sides and the bottom of an area, and makes it smaller when that is not enough.
+fn moved_into(frame: Area, room: Area, min_size: Option<Size<i32, Logical>>) -> Area {
+    let is_beside = frame.loc.x < room.loc.x || frame.loc.x + frame.size.w > room.loc.x + room.size.w;
+    let is_below = frame.loc.y + frame.size.h > room.loc.y + room.size.h;
+    let fitted = |length: i32, room: i32, min: Option<i32>| min.map_or(length, |min| length.min(room).max(min));
+    let mut size = frame.size;
+    if is_beside {
+        size.w = fitted(size.w, room.size.w, min_size.map(|min| min.w));
     }
-    let height = min_height.map_or(frame.size.h, |min| frame.size.h.min(room.size.h).max(min));
-    let size = Size::from((frame.size.w, height));
-    let place = kept_inside(Rectangle::new(frame.loc, size), room);
-    Rectangle::new((frame.loc.x, place.y).into(), size)
+    if is_below {
+        size.h = fitted(size.h, room.size.h, min_size.map(|min| min.h));
+    }
+    let inside = kept_inside(Rectangle::new(frame.loc, size), room);
+    let place = (
+        if is_beside { inside.x } else { frame.loc.x },
+        if is_below { inside.y } else { frame.loc.y },
+    );
+    Rectangle::new(place.into(), size)
 }
 
 impl Compositor {
@@ -55,9 +60,9 @@ impl Compositor {
             // A window that the user moved in the meantime stays where it is.
             let pushed = managed.pushed.take().filter(|pushed| pushed.to.loc == frame.loc);
             let wanted = pushed.map_or(frame, |pushed| pushed.from);
-            let min_height = managed.can_resize().then(|| managed.size_limits().0.h);
+            let min_size = managed.can_resize().then(|| managed.size_limits().0);
             let place = if has_less_room {
-                above_bottom(wanted, room, min_height)
+                moved_into(wanted, room, min_size)
             } else {
                 wanted
             };
@@ -91,15 +96,24 @@ mod tests {
     }
 
     #[test]
+    fn windows_leave_the_place_of_a_bar_at_the_side() {
+        let room = Rectangle::new((150, 32).into(), (850, 568).into());
+        let wide = Rectangle::new((0, 50).into(), (1000, 200).into());
+        assert_eq!(moved_into(area(50, 200), room, None).loc, (150, 50).into());
+        let fitted = moved_into(wide, room, Some(Size::default()));
+        assert_eq!((fitted.loc.x, fitted.size.w), (150, 850));
+    }
+
+    #[test]
     fn windows_move_up_only_as_far_as_needed() {
-        assert_eq!(above_bottom(area(50, 200), room(), Some(0)), area(50, 200));
-        assert_eq!(above_bottom(area(500, 200), room(), Some(0)), area(400, 200));
+        assert_eq!(moved_into(area(50, 200), room(), Some((0, 0).into())), area(50, 200));
+        assert_eq!(moved_into(area(500, 200), room(), Some((0, 0).into())), area(400, 200));
     }
 
     #[test]
     fn tall_windows_shrink_when_they_can() {
-        assert_eq!(above_bottom(area(100, 800), room(), Some(200)), area(32, 568));
-        assert_eq!(above_bottom(area(100, 800), room(), Some(700)), area(32, 700));
-        assert_eq!(above_bottom(area(100, 800), room(), None), area(32, 800));
+        assert_eq!(moved_into(area(100, 800), room(), Some((0, 200).into())), area(32, 568));
+        assert_eq!(moved_into(area(100, 800), room(), Some((0, 700).into())), area(32, 700));
+        assert_eq!(moved_into(area(100, 800), room(), None), area(32, 800));
     }
 }

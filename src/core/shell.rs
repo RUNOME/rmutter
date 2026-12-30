@@ -8,7 +8,7 @@ use smithay::{
 
 use super::{
     capture::Picture, frame::TitleBar, input::MouseButton, keybindings::ShellAction, placement::Insets,
-    state::Compositor,
+    state::Compositor, window::WindowId,
 };
 use crate::compositor::{Actor, Texture};
 
@@ -26,6 +26,14 @@ pub struct TypedText {
     pub finished: String,
     /// Text that can still turn into something else, which replaces the unfinished text before it.
     pub unfinished: String,
+}
+
+/// What a menu was asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuPlace {
+    /// The free part of the desktop.
+    Desktop,
+    Window(WindowId),
 }
 
 /// Draws the desktop and reacts to input that is not for a program, in positions that start at the main screen.
@@ -74,6 +82,9 @@ pub trait Shell {
     fn finger_down(&mut self, _compositor: &mut Compositor, _finger: Finger, _position: rtk::Point) -> bool {
         false
     }
+
+    /// Opens the menu for the free desktop or a window at a position.
+    fn show_menu(&mut self, _compositor: &mut Compositor, _place: MenuPlace, _position: rtk::Point) {}
 
     fn finger_up(&mut self, _compositor: &mut Compositor, _finger: Finger) {}
 
