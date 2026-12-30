@@ -20,6 +20,17 @@ pub struct KeyPress {
     pub character: Option<char>,
 }
 
+/// A key that a screen reader may hear.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct KeyReport {
+    pub key: Keysym,
+    /// The number of the key on the keyboard.
+    pub code: u32,
+    pub is_pressed: bool,
+    /// One bit for each modifier in the order of X11, such as 1 for Shift.
+    pub modifiers: u32,
+}
+
 /// What an input method made of the keys that were typed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct TypedText {
@@ -113,6 +124,11 @@ pub trait Shell {
     fn scrolled(&mut self, compositor: &mut Compositor, position: rtk::Point, notches: f64) -> bool;
 
     fn key(&mut self, compositor: &mut Compositor, press: KeyPress);
+
+    /// Hears about every key before anything else and returns whether nobody else gets it.
+    fn watch_key(&mut self, _key: KeyReport) -> bool {
+        false
+    }
 
     /// Returns where text is typed into the shell with the help of input methods, which must not see passwords.
     fn text_place(&self) -> Option<rtk::Rect> {

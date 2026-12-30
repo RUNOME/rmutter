@@ -34,7 +34,7 @@ use super::{
     placement::{placed_area, snap_target},
     pointer_hold::Push,
     screens::middle,
-    shell::{KeyPress, MenuPlace},
+    shell::{KeyPress, KeyReport, MenuPlace},
     state::Compositor,
     swipe::SwipeTracker,
     touch::SurfaceSize,
@@ -79,6 +79,8 @@ pub(crate) struct InputState {
     pub needs_redraw: bool,
     /// Keys the desktop used, so programs do not see them released.
     used_keys: HashSet<Keycode>,
+    /// The key of the screen reader that would lock something, with the state before it.
+    kept_locks: Option<(Keycode, ModifiersState)>,
     /// Buttons the shell used, so programs do not see them released.
     used_buttons: HashSet<u32>,
     /// Set while the Super key is down and nothing else was pressed.
@@ -128,6 +130,7 @@ impl Default for InputState {
             last_used: Instant::now(),
             needs_redraw: false,
             used_keys: HashSet::new(),
+            kept_locks: None,
             used_buttons: HashSet::new(),
             is_super_alone: false,
             is_super_down: false,
@@ -212,6 +215,33 @@ impl KeyUse {
     }
 }
 
+/// Returns the bits X11 has for modifiers.
+fn modifier_bits(modifiers: &ModifiersState) -> u32 {
+    let ModifiersState {
+        shift,
+        caps_lock,
+        ctrl,
+        alt,
+        num_lock,
+        iso_level5_shift,
+        logo,
+        iso_level3_shift,
+        ..
+    } = *modifiers;
+    let in_order = [
+        shift,
+        caps_lock,
+        ctrl,
+        alt,
+        num_lock,
+        iso_level5_shift,
+        logo,
+        iso_level3_shift,
+    ];
+    let bits = in_order.into_iter().enumerate();
+    bits.map(|(place, is_on)| u32::from(is_on) << place).sum()
+}
+
 fn is_super(key: Keysym) -> bool {
     matches!(key, Keysym::Super_L | Keysym::Super_R)
 }
@@ -269,18 +299,20 @@ impl Compositor {
     pub(super) fn key_changed(&mut self, code: Keycode, key_state: KeyState, time: InputTime) {
         let keyboard = self.keyboard.clone();
         let serial = SERIAL_COUNTER.next_serial();
-        let key_use = keyboard.input(
-            self,
-            code,
-            key_state,
-            serial,
-            time,
-            |state, modifiers, key| match key_state {
+        let is_pressed = key_state == KeyState::Pressed;
+        let locked_before = keyboard.modifier_state();
+        let key_use = keyboard.input(self, code, key_state, serial, time, |state, modifiers, key| {
+            if state.is_key_taken(is_pressed, modifiers, &key, locked_before) {
+                return FilterResult::Intercept(KeyUse::Ignore);
+            }
+            match key_state {
                 KeyState::Pressed => state.key_pressed(code, modifiers, &key),
                 KeyState::Released => state.key_released(code, &key),
-            },
-        );
-        let is_pressed = key_state == KeyState::Pressed;
+            }
+        });
+        if !is_pressed {
+            self.keep_locks(code);
+        }
         if is_pressed || self.input.repeat.as_ref().is_some_and(|(held, _)| *held == code) {
             self.stop_repeat();
         }
@@ -334,6 +366,42 @@ impl Compositor {
         if let Some((_, token)) = self.input.repeat.take() {
             self.handle.remove(token);
         }
+    }
+
+    /// Offers a key to the screen reader and returns whether it keeps the key.
+    fn is_key_taken(
+        &mut self,
+        is_pressed: bool,
+        modifiers: &ModifiersState,
+        key: &KeysymHandle<'_>,
+        before: ModifiersState,
+    ) -> bool {
+        let report = KeyReport {
+            key: key.modified_sym(),
+            code: key.raw_code().raw(),
+            is_pressed,
+            modifiers: modifier_bits(modifiers),
+        };
+        let is_taken = self.with_shell(|shell, _| shell.watch_key(report)).unwrap_or(false);
+        if is_taken && is_pressed {
+            self.input.is_super_alone = false;
+            if matches!(report.key, Keysym::Caps_Lock | Keysym::Num_Lock) {
+                self.input.kept_locks = Some((key.raw_code(), before));
+            }
+        }
+        is_taken
+    }
+
+    /// Gives Caps Lock and Num Lock back the state they had before the screen reader used one of them.
+    fn keep_locks(&mut self, code: Keycode) {
+        let Some((_, before)) = self.input.kept_locks.take_if(|(held, _)| *held == code) else {
+            return;
+        };
+        let keyboard = self.keyboard.clone();
+        let mut state = keyboard.modifier_state();
+        (state.caps_lock, state.num_lock) = (before.caps_lock, before.num_lock);
+        keyboard.set_modifier_state(state);
+        keyboard.advertise_modifier_state(self);
     }
 
     fn key_pressed(

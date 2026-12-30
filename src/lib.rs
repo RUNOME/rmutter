@@ -28,7 +28,7 @@ pub use crate::{
         screen_keys::KeyNames,
         screens::{Direction, is_built_in},
         sharing::{Frame, FrameSink, ScreenInfo, ShareId, ShareSource},
-        shell::{KeyPress, MenuPlace, Shell, TypedText},
+        shell::{KeyPress, KeyReport, MenuPlace, Shell, TypedText},
         state::{Compositor, StartError, Waker},
         swipe::{Swipe, SwipeAxis},
         window::{ManagedWindow, Placement, Side, WindowId},
