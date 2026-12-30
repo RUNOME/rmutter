@@ -20,6 +20,14 @@ pub struct KeyPress {
     pub character: Option<char>,
 }
 
+/// What an input method made of the keys that were typed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct TypedText {
+    pub finished: String,
+    /// Text that can still turn into something else, which replaces the unfinished text before it.
+    pub unfinished: String,
+}
+
 /// Draws the desktop and reacts to input that is not for a program, in positions that start at the main screen.
 pub trait Shell {
     /// Reports once that programs can connect.
@@ -73,6 +81,13 @@ pub trait Shell {
     fn scrolled(&mut self, compositor: &mut Compositor, position: rtk::Point, notches: f64) -> bool;
 
     fn key(&mut self, compositor: &mut Compositor, press: KeyPress);
+
+    /// Returns where text is typed into the shell with the help of input methods, which must not see passwords.
+    fn text_place(&self) -> Option<rtk::Rect> {
+        None
+    }
+
+    fn text_typed(&mut self, _compositor: &mut Compositor, _typed: TypedText) {}
 
     fn action(&mut self, compositor: &mut Compositor, action: ShellAction);
 

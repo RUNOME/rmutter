@@ -28,6 +28,7 @@ impl Compositor {
         if command.is_empty() {
             return;
         }
+        self.start_shell_text();
         // Its own connection proves which program it is, so no other one can read what the user types.
         let (own_end, its_end) = match UnixStream::pair() {
             Ok(ends) => ends,

@@ -147,6 +147,14 @@ impl Compositor {
             origin: area.loc,
             scale,
         };
+        if is_main {
+            for (surface, place) in self.shell_suggestions() {
+                let corner = view.place(place.to_f64());
+                let parts =
+                    render_elements_from_surface_tree(renderer, &surface, corner, scale, 1.0, Kind::Unspecified);
+                elements.extend(scaled_parts(parts, corner, 1.0, scale));
+            }
+        }
         let actors = self
             .with_shell(|shell, compositor| {
                 if is_main {

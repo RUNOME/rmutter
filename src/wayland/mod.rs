@@ -2,8 +2,9 @@
 
 pub(crate) mod data;
 mod idle;
-mod input_method;
+pub(crate) mod input_method;
 mod surfaces;
+pub(crate) mod text_reader;
 mod xdg_shell;
 
 use smithay::{

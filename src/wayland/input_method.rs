@@ -26,7 +26,7 @@ pub(super) fn may_use_keys(client: &Client) -> bool {
 }
 
 /// Returns where the suggestions go so that they are on the screen and leave the text free.
-fn beside_text(
+pub(crate) fn beside_text(
     text: Rectangle<i32, Logical>,
     size: Size<i32, Logical>,
     room: Rectangle<i32, Logical>,
@@ -102,6 +102,10 @@ impl VirtualKeyboardHandler for Compositor {
         let InputEvent::Keyboard { event } = event else {
             return;
         };
+        if self.is_text_for_shell() {
+            self.key_returned(event.key_code(), event.state());
+            return;
+        }
         let keyboard = self.keyboard.clone();
         let serial = SERIAL_COUNTER.next_serial();
         // The desktop has seen the key already, and the input method must not get it a second time.

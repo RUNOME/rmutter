@@ -17,6 +17,7 @@ pub mod screen_keys;
 pub(crate) mod screens;
 pub mod sharing;
 pub mod shell;
+pub(crate) mod shell_text;
 pub mod state;
 mod touch;
 pub mod window;

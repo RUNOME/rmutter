@@ -1494,6 +1494,8 @@ dependencies = [
  "smithay",
  "smithay-drm-extras",
  "tracing",
+ "wayland-client",
+ "wayland-protocols",
  "x11rb",
  "xcursor",
 ]
@@ -1513,6 +1515,7 @@ version = "0.1.0"
 dependencies = [
  "cosmic-text",
  "image",
+ "percent-encoding",
  "resvg",
  "tracing",
  "unicode-width",

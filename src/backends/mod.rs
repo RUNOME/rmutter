@@ -76,6 +76,13 @@ impl Compositor {
                 .window
                 .send_frame(output, time, Some(Duration::ZERO), |_, _| Some(output.clone()));
         }
+        if self.output.as_ref() == Some(output) {
+            for (surface, _) in self.shell_suggestions() {
+                send_frames_surface_tree(&surface, output, time, Some(Duration::ZERO), |_, _| {
+                    Some(output.clone())
+                });
+            }
+        }
         // The pointer and what follows it draw at the pace of the screen they are on.
         if self.output_at(self.pointer.current_location()) != Some(output) {
             return;

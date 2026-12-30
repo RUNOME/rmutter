@@ -36,7 +36,7 @@ use tracing::{info, warn};
 
 use super::{
     drag::Drag, input::InputState, placement::Insets, preferences::Preferences, screens::area_of, sharing::Sharing,
-    shell::Shell, window::ManagedWindow, window::WindowId, workspaces::Workspaces,
+    shell::Shell, shell_text::ShellText, window::ManagedWindow, window::WindowId, workspaces::Workspaces,
 };
 use crate::{
     backends::{Backend, Display as Target, native::NativeBackend, nested::NestedBackend},
@@ -141,6 +141,7 @@ pub struct Compositor {
     insets: Insets,
     children: Vec<Child>,
     pub(super) input_method: Option<Client>,
+    pub(crate) shell_text: ShellText,
     redraw_timer: Option<RegistrationToken>,
     pub(crate) start_time: Instant,
 }
@@ -253,6 +254,7 @@ impl Compositor {
             waker,
             children: Vec::new(),
             input_method: None,
+            shell_text: ShellText::default(),
             redraw_timer: None,
             start_time: Instant::now(),
         })
@@ -281,7 +283,16 @@ impl Compositor {
         self.shell.as_ref().is_some_and(|shell| shell.is_animating())
     }
 
+    /// Returns where the shell takes text, counted from the corner of the main screen.
+    pub(super) fn shell_text_place(&self) -> Option<Rectangle<i32, Logical>> {
+        let place = self.shell.as_ref()?.text_place()?;
+        let corner = (place.x.round() as i32, place.y.round() as i32);
+        let size = (place.width.round() as i32, place.height.round() as i32);
+        Some(Rectangle::new(corner.into(), size.into()))
+    }
+
     fn after_events(&mut self) {
+        self.follow_shell_text();
         self.popups.cleanup();
         if let Some(mut backend) = self.backend.take() {
             backend.draw(self);

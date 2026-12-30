@@ -21,6 +21,8 @@ use super::{
     workspaces::Step,
 };
 
+use crate::x11::KeyboardFocus;
+
 impl Compositor {
     /// Returns the windows that are open, from back to front.
     pub fn windows(&self) -> impl DoubleEndedIterator<Item = &ManagedWindow> {
@@ -73,6 +75,9 @@ impl Compositor {
     pub(crate) fn hit_at(&self, position: Point<f64, Logical>) -> Option<Hit> {
         if self.is_locked {
             return None;
+        }
+        if let Some(suggestion) = self.suggestion_at(position) {
+            return Some(suggestion);
         }
         let popup = self.x11.popups.iter().rev().find_map(|popup| {
             let origin = popup.last_configure().loc;
@@ -316,10 +321,12 @@ impl Compositor {
         }
         self.match_x11_stacking();
         // A locked desktop remembers the window but gives it no keys.
-        let focus = id
+        let window_focus = id
             .filter(|_| !self.is_locked)
             .and_then(|id| self.window(id))
             .and_then(ManagedWindow::keyboard_focus);
+        let shell_focus = self.shell_text.focus().cloned().map(KeyboardFocus::Surface);
+        let focus = shell_focus.filter(|_| !self.is_locked).or(window_focus);
         let keyboard = self.keyboard.clone();
         keyboard.set_focus(self, focus, SERIAL_COUNTER.next_serial());
         self.update_pointer_hold();
@@ -471,7 +478,7 @@ impl Compositor {
 pub(crate) enum Hit {
     /// The surface of a program and where that surface starts.
     Surface(WindowId, WlSurface, Point<f64, Logical>),
-    /// A menu or tooltip of an X11 program.
+    /// A menu or tooltip of an X11 program, or suggestions for text in the shell.
     Popup(WlSurface, Point<f64, Logical>),
     /// A title bar or border this desktop draws.
     Frame(WindowId, FramePart),

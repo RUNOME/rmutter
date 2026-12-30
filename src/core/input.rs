@@ -138,7 +138,7 @@ impl Default for InputState {
 
 /// What to do with a key the desktop uses.
 #[derive(Clone, Copy)]
-enum KeyUse {
+pub(super) enum KeyUse {
     Shortcut(Shortcut),
     Shell(KeyPress),
     Ignore,
@@ -224,11 +224,18 @@ impl Compositor {
         if is_pressed || self.input.repeat.as_ref().is_some_and(|(held, _)| *held == code) {
             self.stop_repeat();
         }
-        if let Some(key_use) = key_use {
-            self.use_key(key_use);
-            if is_pressed && key_use.repeats() {
-                self.start_repeat(code, key_use);
-            }
+        match key_use {
+            Some(key_use) if is_pressed => self.use_held_key(code, key_use),
+            Some(key_use) => self.use_key(key_use),
+            None => {}
+        }
+    }
+
+    /// Uses a key that was pressed, again and again while it is held.
+    pub(super) fn use_held_key(&mut self, code: Keycode, key_use: KeyUse) {
+        self.use_key(key_use);
+        if key_use.repeats() {
+            self.start_repeat(code, key_use);
         }
     }
 
@@ -281,7 +288,11 @@ impl Compositor {
         } else if self.shell_has_keyboard() && !typed.is_modifier_key() {
             let is_text = !modifiers.ctrl && !modifiers.alt && !modifiers.logo;
             let character = typed.key_char().filter(|character| is_text && !character.is_control());
-            KeyUse::Shell(KeyPress { key: typed, character })
+            let press = KeyPress { key: typed, character };
+            if self.offer_key(code, press) {
+                return FilterResult::Forward;
+            }
+            KeyUse::Shell(press)
         } else {
             return FilterResult::Forward;
         };
@@ -378,6 +389,7 @@ impl Compositor {
     pub(super) fn is_shell_at(&mut self, position: Point<f64, Logical>) -> bool {
         self.with_shell(|shell, compositor| shell.pointer_moved(compositor, compositor.shell_point(position)))
             .unwrap_or(false)
+            && self.suggestion_at(position).is_none()
     }
 
     pub(super) fn button_changed(&mut self, code: u32, state: ButtonState, time: InputTime) {
@@ -418,6 +430,9 @@ impl Compositor {
     /// Offers a button to the shell, which keeps a button from press to release.
     fn button_for_shell(&mut self, code: u32, is_pressed: bool, position: Point<f64, Logical>) -> bool {
         if !is_pressed && !self.input.used_buttons.remove(&code) {
+            return false;
+        }
+        if is_pressed && self.suggestion_at(position).is_some() {
             return false;
         }
         let button = MouseButton::from_code(code);

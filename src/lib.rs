@@ -25,7 +25,7 @@ pub use crate::{
         preferences::Preferences,
         screen_keys::KeyNames,
         sharing::{Frame, FrameSink, ScreenInfo, ShareId, ShareSource},
-        shell::{KeyPress, Shell},
+        shell::{KeyPress, Shell, TypedText},
         state::{Compositor, StartError, Waker},
         window::{ManagedWindow, Placement, Side, WindowId},
         workspaces::{Step, Workspaces},
