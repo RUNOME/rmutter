@@ -1,5 +1,6 @@
 //! Ways to reach a screen and input devices.
 
+mod bridge;
 pub(crate) mod native;
 pub(crate) mod nested;
 

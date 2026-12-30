@@ -23,9 +23,12 @@ use smithay::{
     },
     desktop::utils::OutputPresentationFeedback,
     input::keyboard::LedState,
-    output::{Mode, Output, PhysicalProperties, Scale},
+    output::{Mode, Output, OutputModeSource, PhysicalProperties, Scale},
     reexports::{
-        calloop::timer::{TimeoutAction, Timer},
+        calloop::{
+            RegistrationToken,
+            timer::{TimeoutAction, Timer},
+        },
         drm::{
             Device as _,
             control::{Device as _, Mode as DrmMode, ModeFlags, ModeTypeFlags, connector, crtc},
@@ -35,7 +38,7 @@ use smithay::{
         wayland_protocols::wp::presentation_time::server::wp_presentation_feedback::Kind as FrameKind,
         wayland_server::backend::GlobalId,
     },
-    utils::{Clock, DeviceFd, Monotonic, Time},
+    utils::{Clock, DeviceFd, Monotonic, Time, Transform},
     wayland::{
         drm_syncobj::{DrmSyncobjState, supports_syncobj_eventfd},
         presentation::Refresh,
@@ -44,7 +47,7 @@ use smithay::{
 use smithay_drm_extras::drm_scanner::{DrmScanEvent, DrmScanner};
 use tracing::{debug, error, info, warn};
 
-use super::{BACKDROP, Backend, share_graphics};
+use super::{BACKDROP, Backend, bridge::Bridge, share_graphics};
 use crate::{
     compositor::{SceneElement, cursor::CursorPictures},
     core::{
@@ -72,8 +75,18 @@ const COLOR_FORMATS: [Fourcc; 4] = [
 /// How connectors of built-in screens are named.
 const BUILT_IN_SCREENS: [&str; 3] = ["eDP", "LVDS", "DSI"];
 
+/// A graphics card with its screens.
+struct Card {
+    node: DrmNode,
+    renderer: GlesRenderer,
+    manager: ScreenManager,
+    scanner: DrmScanner,
+    events: RegistrationToken,
+}
+
 /// A screen that is plugged in, whether or not the desktop is on it.
 struct Connection {
+    card: DrmNode,
     connector: connector::Info,
     crtc: crtc::Handle,
 }
@@ -82,10 +95,17 @@ impl Connection {
     fn name(&self) -> String {
         connector_name(&self.connector)
     }
+
+    fn is_for(&self, screen: &Screen) -> bool {
+        self.card == screen.card && self.crtc == screen.crtc
+    }
 }
 
 /// A screen that shows a part of the desktop.
 struct Screen {
+    card: DrmNode,
+    /// Brings the picture here when the main card has no part in this screen.
+    bridge: Option<Bridge>,
     crtc: crtc::Handle,
     output: Output,
     global: GlobalId,
@@ -100,10 +120,10 @@ struct Screen {
 
 pub(crate) struct NativeBackend {
     session: LibSeatSession,
-    card: DrmNode,
-    renderer: GlesRenderer,
-    manager: ScreenManager,
-    scanner: DrmScanner,
+    /// The name of the seat whose cards are used.
+    seat: String,
+    /// The first one draws for all of them and is never missing.
+    cards: Vec<Card>,
     connections: Vec<Connection>,
     screens: Vec<Screen>,
     keyboards: Vec<InputDevice>,
@@ -120,7 +140,7 @@ impl NativeBackend {
         let seat = session.seat();
         let udev = UdevBackend::new(&seat).map_err(|error| StartError::new("watch graphics cards", error))?;
         let graphics =
-            open_card(&mut session, &seat).map_err(|error| StartError::new("use the graphics card", error))?;
+            open_main_card(&mut session, &seat).map_err(|error| StartError::new("use the graphics card", error))?;
         let mut libinput = Libinput::new_with_udev::<LibinputSessionInterface<LibSeatSession>>(session.clone().into());
         libinput
             .udev_assign_seat(&seat)
@@ -133,12 +153,12 @@ impl NativeBackend {
             state.protocols.syncobj = Some(DrmSyncobjState::new::<Compositor>(&state.display, device));
         }
         state.cursor_pictures = Some(CursorPictures::load());
+        let watch = |error: &dyn std::fmt::Display| StartError::new("watch the screen and input devices", error);
+        let main = Card::watch(graphics, state).map_err(|error| watch(&error))?;
         state.backend = Some(Backend::Native(Box::new(Self {
             session,
-            card: graphics.card,
-            renderer: graphics.renderer,
-            manager: graphics.manager,
-            scanner: DrmScanner::new(),
+            seat,
+            cards: vec![main],
             connections: Vec::new(),
             screens: Vec::new(),
             keyboards: Vec::new(),
@@ -146,13 +166,6 @@ impl NativeBackend {
             is_active: true,
         })));
 
-        let watch = |error: &dyn std::fmt::Display| StartError::new("watch the screen and input devices", error);
-        state
-            .handle
-            .insert_source(graphics.events, |event, metadata, state| {
-                state.screen_event(event, metadata.take());
-            })
-            .map_err(|error| watch(&error))?;
         state
             .handle
             .insert_source(input, |event, (), state| state.device_event(event))
@@ -180,12 +193,15 @@ impl NativeBackend {
         if let Err(error) = controllers::watch(&state.handle) {
             warn!(%error, "The screen may turn off while a game controller is used");
         }
-        state.with_native(|state, native| native.find_screens(state));
+        state.with_native(|state, native| {
+            native.find_cards(state);
+            native.find_screens(state);
+        });
         Ok(())
     }
 
     pub fn renderer(&mut self) -> &mut GlesRenderer {
-        &mut self.renderer
+        &mut self.cards[0].renderer
     }
 
     pub fn switch_terminal(&mut self, number: i32) {
@@ -199,8 +215,11 @@ impl NativeBackend {
         if !self.is_active {
             return;
         }
-        let device = self.manager.device();
         for screen in &self.screens {
+            let Some(card) = self.cards.iter().find(|card| card.node == screen.card) else {
+                continue;
+            };
+            let device = card.manager.device();
             let crtc = screen.drm_output.crtc();
             let changed = device.get_crtc(crtc).and_then(|info| {
                 let length = info.gamma_length() as usize;
@@ -221,19 +240,24 @@ impl NativeBackend {
 
     fn pause(&mut self) {
         self.is_active = false;
-        self.manager.pause();
+        for card in &mut self.cards {
+            card.manager.pause();
+        }
     }
 
     fn resume(&mut self, state: &mut Compositor) {
         self.is_active = true;
-        if let Err(error) = self.manager.lock().activate(false) {
-            error!(%error, "Could not use the screen again");
+        for card in &mut self.cards {
+            if let Err(error) = card.manager.lock().activate(false) {
+                error!(%error, card = %card.node, "Could not use the screens again");
+            }
         }
         for screen in &mut self.screens {
             // The frame that was on its way when the session paused never arrives.
             screen.is_waiting = false;
         }
-        // Screens may have been changed while another terminal was shown.
+        // Cards and screens may have been changed while another terminal was shown.
+        self.find_cards(state);
         self.find_screens(state);
         state.queue_redraw();
     }
@@ -246,11 +270,19 @@ impl NativeBackend {
         if std::mem::take(&mut state.input.needs_redraw) {
             self.screens.iter_mut().for_each(|screen| screen.needs_frame = true);
         }
+        let Some((main, others)) = self.cards.split_first_mut() else {
+            return;
+        };
         let ready = |screen: &&mut Screen| screen.needs_frame && !screen.is_waiting;
         for screen in self.screens.iter_mut().filter(ready) {
             screen.needs_frame = false;
             screen.is_waiting = true;
-            let has_new_frame = draw_frame(state, screen, &mut self.renderer).unwrap_or_else(|error| {
+            let other = others.iter_mut().find(|card| card.node == screen.card);
+            let drawn = match other {
+                Some(other) => draw_frame_for(state, screen, main, &mut other.renderer),
+                None => draw_frame(state, screen, &mut main.renderer),
+            };
+            let has_new_frame = drawn.unwrap_or_else(|error| {
                 warn!(%error, "Could not draw a frame, trying again");
                 screen.drm_output.reset_buffers();
                 screen.needs_frame = true;
@@ -268,13 +300,15 @@ impl NativeBackend {
         }
     }
 
-    fn screen_on(&mut self, crtc: crtc::Handle) -> Option<&mut Screen> {
-        self.screens.iter_mut().find(|screen| screen.crtc == crtc)
+    fn screen_on(&mut self, card: DrmNode, crtc: crtc::Handle) -> Option<&mut Screen> {
+        self.screens
+            .iter_mut()
+            .find(|screen| screen.card == card && screen.crtc == crtc)
     }
 
     /// Records that a screen shows its last frame.
-    fn frame_shown(&mut self, crtc: crtc::Handle, metadata: Option<DrmEventMetadata>) {
-        let Some(screen) = self.screen_on(crtc) else {
+    fn frame_shown(&mut self, card: DrmNode, crtc: crtc::Handle, metadata: Option<DrmEventMetadata>) {
+        let Some(screen) = self.screen_on(card, crtc) else {
             return;
         };
         screen.is_waiting = false;
@@ -285,15 +319,55 @@ impl NativeBackend {
         }
     }
 
+    /// Opens cards that are not used yet, which can be plugged in at any time.
+    fn find_cards(&mut self, state: &mut Compositor) {
+        let paths = match all_gpus(&self.seat) {
+            Ok(paths) => paths,
+            Err(error) => {
+                warn!(%error, "Could not look for graphics cards");
+                return;
+            }
+        };
+        for path in paths {
+            let is_known = |node: DrmNode| self.cards.iter().any(|card| card.node == node);
+            if DrmNode::from_path(&path).is_ok_and(is_known) {
+                continue;
+            }
+            let opened = prepare_card(&mut self.session, &path).and_then(|graphics| Card::watch(graphics, state));
+            match opened {
+                Ok(card) => self.cards.push(card),
+                Err(error) => warn!(%error, ?path, "Screens on this graphics card stay dark"),
+            }
+        }
+    }
+
+    /// Forgets a card that was unplugged, unless it is the one that draws.
+    fn card_removed(&mut self, state: &mut Compositor, device_id: u64) {
+        let Some(index) = self.cards.iter().position(|card| card.node.dev_id() == device_id) else {
+            return;
+        };
+        if index == 0 {
+            error!("The graphics card is gone, so the desktop ends");
+            state.quit();
+            return;
+        }
+        let gone = self.cards.remove(index);
+        state.handle.remove(gone.events);
+        self.connections.retain(|known| known.card != gone.node);
+        self.open_and_close_screens(state);
+    }
+
     /// Looks for screens that were connected or disconnected and spreads the desktop over them.
     fn find_screens(&mut self, state: &mut Compositor) {
-        match self.scanner.scan_connectors(self.manager.device()) {
-            Ok(events) => {
-                for event in events {
-                    self.connection_changed(event);
+        for card in &mut self.cards {
+            match card.scanner.scan_connectors(card.manager.device()) {
+                Ok(events) => {
+                    for event in events {
+                        connection_changed(&mut self.connections, card.node, event);
+                    }
                 }
+                Err(error) => warn!(%error, card = %card.node, "Could not look for screens"),
             }
-            Err(error) => warn!(%error, "Could not look for screens"),
         }
         self.open_and_close_screens(state);
     }
@@ -327,7 +401,7 @@ impl NativeBackend {
         let wanted = self.wanted_connections(state);
         let connections = &self.connections;
         let is_gone = |screen: &mut Screen| {
-            let is_same = |known: &Connection| known.crtc == screen.crtc && known.name() == screen.output.name();
+            let is_same = |known: &Connection| known.is_for(screen) && known.name() == screen.output.name();
             !wanted.iter().any(|index| is_same(&connections[*index]))
         };
         let gone: Vec<Screen> = self.screens.extract_if(.., is_gone).collect();
@@ -338,8 +412,8 @@ impl NativeBackend {
             state.display.remove_global::<Compositor>(screen.global);
         }
         for index in wanted {
-            let crtc = self.connections[index].crtc;
-            if self.screens.iter().any(|screen| screen.crtc == crtc) {
+            let connection = &self.connections[index];
+            if self.screens.iter().any(|screen| connection.is_for(screen)) {
                 continue;
             }
             match self.open_screen(state, index) {
@@ -365,17 +439,19 @@ impl NativeBackend {
     fn set_up_screen(&mut self, state: &Compositor, index: usize) {
         let screen = &mut self.screens[index];
         let choice = state.preferences.screen(&screen.output.name());
-        let is_same = |known: &&Connection| known.crtc == screen.crtc;
+        let Some(card) = self.cards.iter_mut().find(|card| card.node == screen.card) else {
+            return;
+        };
         let modes = self
             .connections
             .iter()
-            .find(is_same)
+            .find(|known| known.is_for(screen))
             .map(|known| known.connector.modes());
         if let Some(drm_mode) = modes.and_then(|modes| wanted_mode(modes, choice.mode))
             && screen.output.current_mode() != Some(Mode::from(drm_mode))
         {
             let elements = DrmOutputRenderElements::<_, SceneElement>::default();
-            match screen.drm_output.use_mode(drm_mode, &mut self.renderer, &elements) {
+            match screen.drm_output.use_mode(drm_mode, &mut card.renderer, &elements) {
                 Ok(()) => screen
                     .output
                     .change_current_state(Some(Mode::from(drm_mode)), None, None, None),
@@ -387,6 +463,8 @@ impl NativeBackend {
                 .output
                 .change_current_state(None, Some(choice.turn.transform()), None, None);
         }
+        // The old pictures may have another size or direction.
+        screen.bridge = None;
         screen.needs_frame = true;
     }
 
@@ -402,7 +480,7 @@ impl NativeBackend {
         let Some(main) = chosen.or(usual) else {
             return;
         };
-        let others = self.screens.iter().filter(|screen| screen.crtc != main.crtc);
+        let others = self.screens.iter().filter(|screen| screen.output != main.output);
         let others: Vec<_> = others.map(|screen| screen.output.clone()).collect();
         let main_scale = Scale::Fractional(state.wanted_scale(&main.output, true));
         state.change_screens(|state| {
@@ -416,36 +494,11 @@ impl NativeBackend {
         });
     }
 
-    fn connection_changed(&mut self, event: DrmScanEvent) {
-        match event {
-            DrmScanEvent::Connected {
-                connector,
-                crtc: Some(crtc),
-            } => self.connections.push(Connection { connector, crtc }),
-            DrmScanEvent::Connected { connector, crtc: None } => {
-                warn!(
-                    name = connector_name(&connector),
-                    "The graphics card cannot drive another screen"
-                );
-            }
-            DrmScanEvent::Changed { connector, .. } => {
-                let known = self
-                    .connections
-                    .iter_mut()
-                    .find(|known| known.connector.handle() == connector.handle());
-                if let Some(known) = known {
-                    known.connector = connector;
-                }
-            }
-            DrmScanEvent::Disconnected { connector, .. } => {
-                self.connections
-                    .retain(|known| known.connector.handle() != connector.handle());
-            }
-        }
-    }
-
     fn open_screen(&mut self, state: &mut Compositor, index: usize) -> Result<Screen, AnyError> {
-        let Connection { connector, crtc } = &self.connections[index];
+        let Connection { card, connector, crtc } = &self.connections[index];
+        let is_main = self.cards[0].node == *card;
+        let card = self.cards.iter_mut().find(|known| known.node == *card);
+        let card = card.ok_or("the graphics card is gone")?;
         let name = connector_name(connector);
         let choice = state.preferences.screen(&name);
         let preferred = preferred_mode(connector.modes()).ok_or("the screen has no picture sizes")?;
@@ -467,22 +520,32 @@ impl NativeBackend {
         let turn = choice.turn.transform();
         output.change_current_state(Some(mode), Some(turn), None, Some((0, 0).into()));
 
-        let device = self.manager.device();
+        let device = card.manager.device();
         let mut planes = device.planes(crtc)?;
         if device.get_driver()?.name().to_string_lossy().contains("nvidia") {
             // The NVIDIA driver shows overlay planes incorrectly.
             planes.overlay.clear();
         }
-        let drm_output = self
+        // Pictures from the main card are already turned and scaled.
+        let source = if is_main {
+            OutputModeSource::from(&output)
+        } else {
+            OutputModeSource::Static {
+                size: mode.size,
+                scale: 1.0.into(),
+                transform: Transform::Normal,
+            }
+        };
+        let drm_output = card
             .manager
             .lock()
             .initialize_output::<_, SceneElement>(
                 *crtc,
                 drm_mode,
                 &[connector.handle()],
-                &output,
+                source,
                 Some(planes),
-                &mut self.renderer,
+                &mut card.renderer,
                 &DrmOutputRenderElements::default(),
             )
             .map_err(|error| error.to_string())?;
@@ -498,6 +561,8 @@ impl NativeBackend {
         );
         let global = output.create_global::<Compositor>(&state.display);
         Ok(Screen {
+            card: card.node,
+            bridge: None,
             crtc: *crtc,
             output,
             global,
@@ -518,8 +583,28 @@ struct Graphics {
     events: smithay::backend::drm::DrmDeviceNotifier,
 }
 
+impl Card {
+    /// Follows what the card reports about its screens.
+    fn watch(graphics: Graphics, state: &Compositor) -> Result<Self, AnyError> {
+        let node = graphics.card;
+        let events = state
+            .handle
+            .insert_source(graphics.events, move |event, metadata, state| {
+                state.screen_event(node, event, metadata.take());
+            })
+            .map_err(|error| error.to_string())?;
+        Ok(Self {
+            node,
+            renderer: graphics.renderer,
+            manager: graphics.manager,
+            scanner: DrmScanner::new(),
+            events,
+        })
+    }
+}
+
 /// Opens the main graphics card, or the first one that works.
-fn open_card(session: &mut LibSeatSession, seat: &str) -> Result<Graphics, AnyError> {
+fn open_main_card(session: &mut LibSeatSession, seat: &str) -> Result<Graphics, AnyError> {
     let mut paths = all_gpus(seat)?;
     if let Some(primary) = primary_gpu(seat)? {
         paths.retain(|path| *path != primary);
@@ -619,6 +704,67 @@ impl Screen {
     }
 }
 
+fn connection_changed(connections: &mut Vec<Connection>, card: DrmNode, event: DrmScanEvent) {
+    match event {
+        DrmScanEvent::Connected {
+            connector,
+            crtc: Some(crtc),
+        } => connections.push(Connection { card, connector, crtc }),
+        DrmScanEvent::Connected { connector, crtc: None } => {
+            let name = connector_name(&connector);
+            warn!(name, "The graphics card cannot drive another screen");
+        }
+        DrmScanEvent::Changed { connector, .. } => {
+            let is_same =
+                |known: &&mut Connection| known.card == card && known.connector.handle() == connector.handle();
+            if let Some(known) = connections.iter_mut().find(is_same) {
+                known.connector = connector;
+            }
+        }
+        DrmScanEvent::Disconnected { connector, .. } => {
+            connections.retain(|known| known.card != card || known.connector.handle() != connector.handle());
+        }
+    }
+}
+
+/// Draws the desktop with the main card for a screen on another card.
+fn draw_frame_for(
+    state: &mut Compositor,
+    screen: &mut Screen,
+    main: &mut Card,
+    other: &mut GlesRenderer,
+) -> Result<bool, AnyError> {
+    screen.follow_pace(state);
+    let elements = state.scene(&mut main.renderer, &screen.output, true);
+    let bridge = match &mut screen.bridge {
+        Some(bridge) => bridge,
+        empty => {
+            let drawing = (&mut main.renderer, main.manager.allocator());
+            empty.insert(Bridge::new(&screen.output, drawing, other)?)
+        }
+    };
+    let states = bridge.draw(&mut main.renderer, other, &elements)?;
+    let picture = [bridge.element()];
+    let frame = screen
+        .drm_output
+        .render_frame(other, &picture, BACKDROP, FrameFlags::empty())
+        .map_err(|error| error.to_string())?;
+    if frame.needs_sync()
+        && let PrimaryPlaneElement::Swapchain(element) = &frame.primary_element
+    {
+        element.sync.wait()?;
+    }
+    if frame.is_empty {
+        return Ok(false);
+    }
+    let listeners = state.frame_listeners(&screen.output, &states);
+    screen
+        .drm_output
+        .queue_frame(listeners)
+        .map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
 /// Draws the desktop and returns whether the screen has something new to show.
 fn draw_frame(state: &mut Compositor, screen: &mut Screen, renderer: &mut GlesRenderer) -> Result<bool, AnyError> {
     screen.follow_pace(state);
@@ -646,12 +792,12 @@ fn draw_frame(state: &mut Compositor, screen: &mut Screen, renderer: &mut GlesRe
 }
 
 fn wait_one_frame(state: &Compositor, screen: &mut Screen) {
-    let crtc = screen.crtc;
+    let (card, crtc) = (screen.card, screen.crtc);
     let timer = state
         .handle
         .insert_source(Timer::from_duration(frame_time(&screen.output)), move |_, (), state| {
             if let Some(Backend::Native(native)) = &mut state.backend
-                && let Some(screen) = native.screen_on(crtc)
+                && let Some(screen) = native.screen_on(card, crtc)
             {
                 screen.is_waiting = false;
             }
@@ -698,9 +844,9 @@ impl Compositor {
         }
     }
 
-    fn screen_event(&mut self, event: DrmEvent, metadata: Option<DrmEventMetadata>) {
+    fn screen_event(&mut self, card: DrmNode, event: DrmEvent, metadata: Option<DrmEventMetadata>) {
         match event {
-            DrmEvent::VBlank(crtc) => self.with_native(|_, native| native.frame_shown(crtc, metadata)),
+            DrmEvent::VBlank(crtc) => self.with_native(|_, native| native.frame_shown(card, crtc, metadata)),
             DrmEvent::Error(error) => error!(%error, "The graphics card reported an error"),
         }
     }
@@ -708,17 +854,20 @@ impl Compositor {
     fn card_event(&mut self, event: UdevEvent) {
         match event {
             UdevEvent::Changed { device_id } => self.with_native(|state, native| {
-                if native.card.dev_id() == device_id && native.is_active {
+                let is_used = native.cards.iter().any(|card| card.node.dev_id() == device_id);
+                if is_used && native.is_active {
                     native.find_screens(state);
                 }
             }),
-            UdevEvent::Removed { device_id } => self.with_native(|state, native| {
-                if native.card.dev_id() == device_id {
-                    error!("The graphics card is gone, so the desktop ends");
-                    state.quit();
+            UdevEvent::Removed { device_id } => {
+                self.with_native(|state, native| native.card_removed(state, device_id));
+            }
+            UdevEvent::Added { .. } => self.with_native(|state, native| {
+                if native.is_active {
+                    native.find_cards(state);
+                    native.find_screens(state);
                 }
             }),
-            UdevEvent::Added { .. } => {}
         }
     }
 

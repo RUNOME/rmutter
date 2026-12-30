@@ -6,6 +6,7 @@ use smithay::{
         renderer::{
             Bind, ExportMem, Offscreen,
             damage::OutputDamageTracker,
+            element::RenderElementStates,
             gles::{GlesRenderer, GlesTexture},
         },
     },
@@ -17,7 +18,7 @@ use super::{screens::area_of, state::Compositor};
 use crate::{backends::BACKDROP, compositor::SceneElement};
 
 /// Every graphics driver can draw to this format and hand it back.
-const FORMAT: Fourcc = Fourcc::Abgr8888;
+pub(crate) const FORMAT: Fourcc = Fourcc::Abgr8888;
 
 /// Everything on one screen except for the pointer.
 #[derive(Clone, Debug, PartialEq)]
@@ -82,38 +83,38 @@ impl Compositor {
     }
 }
 
-fn buffer_size(size: Size<i32, Physical>) -> Size<i32, Buffer> {
+pub(crate) fn buffer_size(size: Size<i32, Physical>) -> Size<i32, Buffer> {
     size.to_logical(1).to_buffer(1, Transform::Normal)
 }
 
-pub(super) fn size_px(size: Size<i32, Physical>) -> Result<(u32, u32), String> {
+pub(crate) fn size_px(size: Size<i32, Physical>) -> Result<(u32, u32), String> {
     let number = |length: i32| u32::try_from(length).map_err(|error| error.to_string());
     Ok((number(size.w)?, number(size.h)?))
 }
 
-pub(super) fn create_texture(renderer: &mut GlesRenderer, size: Size<i32, Physical>) -> Result<GlesTexture, String> {
+pub(crate) fn create_texture(renderer: &mut GlesRenderer, size: Size<i32, Physical>) -> Result<GlesTexture, String> {
     let texture = renderer.create_buffer(FORMAT, buffer_size(size));
     texture.map_err(|error| error.to_string())
 }
 
 /// Draws what changed since the texture was used last and hands its pixels over, unless nothing did.
-pub(super) fn draw_into(
+pub(crate) fn draw_into(
     renderer: &mut GlesRenderer,
     (texture, size): (&mut GlesTexture, Size<i32, Physical>),
     (damage, age): (&mut OutputDamageTracker, usize),
     elements: &[SceneElement],
     take: impl FnOnce(&[u8]),
-) -> Result<(), String> {
+) -> Result<RenderElementStates, String> {
     let mut target = renderer.bind(texture).map_err(|error| error.to_string())?;
     let drawn = damage.render_output(renderer, &mut target, age, elements, BACKDROP);
     let drawn = drawn.map_err(|error| error.to_string())?;
     if drawn.damage.is_none() {
-        return Ok(());
+        return Ok(drawn.states);
     }
     drawn.sync.wait().map_err(|error| error.to_string())?;
     let whole = Rectangle::from_size(buffer_size(size));
     let copy = renderer.copy_framebuffer(&target, whole, FORMAT);
     let copy = copy.map_err(|error| error.to_string())?;
     take(renderer.map_texture(&copy).map_err(|error| error.to_string())?);
-    Ok(())
+    Ok(drawn.states)
 }
