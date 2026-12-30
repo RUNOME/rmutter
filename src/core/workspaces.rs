@@ -4,6 +4,8 @@
 pub enum Step {
     Previous,
     Next,
+    First,
+    Last,
 }
 
 /// Counts the workspaces and remembers which one is shown.
@@ -40,6 +42,8 @@ impl Workspaces {
         match step {
             Step::Previous => self.active.checked_sub(1),
             Step::Next => Some(self.active + 1).filter(|index| *index < self.count),
+            Step::First => Some(0).filter(|index| *index != self.active),
+            Step::Last => Some(self.count - 1).filter(|index| *index != self.active),
         }
     }
 
@@ -71,6 +75,15 @@ mod tests {
 
     fn with(count: usize, active: usize) -> Workspaces {
         Workspaces { count, active }
+    }
+
+    #[test]
+    fn the_ends_are_one_step_away_unless_one_is_there() {
+        let middle = with(4, 1);
+        assert_eq!(middle.neighbor(Step::First), Some(0));
+        assert_eq!(middle.neighbor(Step::Last), Some(3));
+        assert_eq!(with(4, 3).neighbor(Step::Last), None);
+        assert_eq!(with(1, 0).neighbor(Step::First), None);
     }
 
     #[test]

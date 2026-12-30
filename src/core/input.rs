@@ -350,6 +350,7 @@ impl Compositor {
             (Shortcut::SwitchWithinApp { is_backward }, _) => self.switch_within_app(is_backward),
             (Shortcut::WindowMenu, _) => self.show_focused_menu(),
             (Shortcut::Close, Some(id)) => self.close_window(id),
+            (Shortcut::MoveToScreen(direction), Some(id)) => self.move_to_screen(id, direction),
             (Shortcut::Minimize, Some(id)) => self.minimize_window(id),
             (Shortcut::Place(placement), Some(id)) => self.place_window(id, placement),
             (Shortcut::Restore, Some(id)) => self.place_window(id, Placement::Floating),

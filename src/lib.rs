@@ -24,6 +24,7 @@ pub use crate::{
         placement::Insets,
         preferences::Preferences,
         screen_keys::KeyNames,
+        screens::Direction,
         sharing::{Frame, FrameSink, ScreenInfo, ShareId, ShareSource},
         shell::{KeyPress, MenuPlace, Shell, TypedText},
         state::{Compositor, StartError, Waker},

@@ -15,7 +15,7 @@ mod pointer_hold;
 pub mod preferences;
 mod room;
 pub mod screen_keys;
-pub(crate) mod screens;
+pub mod screens;
 pub mod sharing;
 pub mod shell;
 pub(crate) mod shell_text;

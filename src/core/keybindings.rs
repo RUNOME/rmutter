@@ -3,6 +3,7 @@
 use smithay::input::keyboard::{Keysym, ModifiersState};
 
 use super::{
+    screens::Direction,
     window::{Placement, Side},
     workspaces::Step,
 };
@@ -102,6 +103,7 @@ pub(crate) enum Shortcut {
     Restore,
     SwitchWorkspace(Step),
     MoveToWorkspace(Step),
+    MoveToScreen(Direction),
     /// Ends that a program gets the shortcuts of the desktop.
     TakeShortcutsBack,
     /// Shows another virtual terminal, counted from one.
@@ -191,6 +193,12 @@ fn super_shortcut(modifiers: &ModifiersState, key: Keysym) -> Option<Shortcut> {
         Keysym::a => Shortcut::Shell(ShellAction::ToggleAppGrid),
         Keysym::h => Shortcut::Minimize,
         Keysym::l => Shortcut::Shell(ShellAction::Lock),
+        Keysym::Up if modifiers.shift => Shortcut::MoveToScreen(Direction::Up),
+        Keysym::Down if modifiers.shift => Shortcut::MoveToScreen(Direction::Down),
+        Keysym::Left if modifiers.shift => Shortcut::MoveToScreen(Direction::Left),
+        Keysym::Right if modifiers.shift => Shortcut::MoveToScreen(Direction::Right),
+        Keysym::Home => workspace_shortcut(modifiers, Step::First),
+        Keysym::End => workspace_shortcut(modifiers, Step::Last),
         Keysym::Up => Shortcut::Place(Placement::Maximized),
         Keysym::Down => Shortcut::Restore,
         Keysym::Left => Shortcut::Place(Placement::Tiled(Side::Left)),

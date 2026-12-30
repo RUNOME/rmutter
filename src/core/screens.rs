@@ -11,12 +11,39 @@ use smithay::{
 
 use super::{
     arrangement::arrange,
+    placement::{kept_inside, placed_area},
     state::Compositor,
     window::{ManagedWindow, WindowId},
+    windows::apply_placement,
 };
 
 type Area = Rectangle<i32, Logical>;
 type Position = Point<f64, Logical>;
+
+/// The side of a screen where another one can be.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Direction {
+    Left,
+    Right,
+    Up,
+    Down,
+}
+
+/// Returns the closest area that lies completely on one side of another.
+fn area_beside(areas: &[Area], from: Area, direction: Direction) -> Option<Area> {
+    let end = |area: Area| area.loc + area.size;
+    let gap = |to: Area| match direction {
+        Direction::Left => from.loc.x - end(to).x,
+        Direction::Right => to.loc.x - end(from).x,
+        Direction::Up => from.loc.y - end(to).y,
+        Direction::Down => to.loc.y - end(from).y,
+    };
+    areas
+        .iter()
+        .copied()
+        .filter(|area| *area != from && gap(*area) >= 0)
+        .min_by_key(|area| gap(*area))
+}
 
 /// The last pixel of a screen still belongs to it.
 const LAST_PIXEL: f64 = 1.0;
@@ -120,6 +147,47 @@ impl Compositor {
     /// Returns the area of the screen a window is on.
     pub(crate) fn screen_of(&self, managed: &ManagedWindow) -> Area {
         self.output_of(managed).map(area_of).unwrap_or_default()
+    }
+
+    /// Returns the screen next to the one a window is on.
+    fn screen_beside(&self, managed: &ManagedWindow, direction: Direction) -> Option<Area> {
+        area_beside(&self.areas(), self.screen_of(managed), direction)
+    }
+
+    pub fn has_screen_beside(&self, managed: &ManagedWindow, direction: Direction) -> bool {
+        self.screen_beside(managed, direction).is_some()
+    }
+
+    /// Takes a window to the next screen, where it fills the same part or keeps its size.
+    pub fn move_to_screen(&mut self, id: WindowId, direction: Direction) {
+        let place = |managed: &ManagedWindow| Some((self.screen_of(managed), self.screen_beside(managed, direction)?));
+        let Some((from, to)) = self.window(id).and_then(place) else {
+            return;
+        };
+        let work_area = self.work_area(to);
+        let workspace = self.workspaces.active();
+        let moved = |frame: Area| {
+            let frame = Rectangle::new(frame.loc - from.loc + to.loc, frame.size);
+            Rectangle::new(kept_inside(frame, work_area), frame.size)
+        };
+        let Some(managed) = self.window_mut(id) else {
+            return;
+        };
+        managed.anchor = None;
+        managed.workspace = workspace;
+        managed.restore = managed.restore.map(moved);
+        if let Some(area) = placed_area(managed.placement, work_area, to) {
+            managed.location = area.loc;
+            apply_placement(managed, Some(area.size));
+        } else {
+            managed.location = moved(managed.frame()).loc;
+            managed.tell_x11_place();
+        }
+        self.tidy_workspaces();
+        self.tell_windows_their_screens();
+        self.activate_window(id);
+        self.refresh_pointer();
+        self.queue_redraw();
     }
 
     pub(crate) fn screen_with_pointer(&self) -> Area {
@@ -237,6 +305,17 @@ impl Compositor {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_closest_screen_on_a_side_is_found() {
+        let screen = |x: i32, y: i32| Rectangle::new((x, y).into(), (100, 50).into());
+        let (left, main, right, below) = (screen(-100, 0), screen(0, 0), screen(100, 10), screen(0, 50));
+        let areas = [main, screen(200, 0), right, left, below];
+        assert_eq!(area_beside(&areas, main, Direction::Right), Some(right));
+        assert_eq!(area_beside(&areas, main, Direction::Left), Some(left));
+        assert_eq!(area_beside(&areas, main, Direction::Down), Some(below));
+        assert_eq!(area_beside(&areas, main, Direction::Up), None);
+    }
 
     #[test]
     fn dense_screens_are_scaled_up() {
