@@ -1,6 +1,7 @@
 //! Window management.
 
 pub mod arrangement;
+pub mod bindings;
 pub mod capture;
 pub(crate) mod controllers;
 pub mod drag;
@@ -25,6 +26,7 @@ pub mod shell;
 pub(crate) mod shell_text;
 pub mod state;
 pub mod swipe;
+mod tiling;
 mod touch;
 pub(crate) mod warmth;
 pub mod window;

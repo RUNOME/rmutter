@@ -26,6 +26,8 @@ pub struct Drag {
     pub window: WindowId,
     pub kind: DragKind,
     pub pointer_start: Point<f64, Logical>,
+    /// Whether the window stood beside others when the drag began.
+    pub was_tiled: bool,
     pub frame_start: Rectangle<i32, Logical>,
 }
 

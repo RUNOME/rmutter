@@ -29,7 +29,7 @@ use tracing::warn;
 use super::{
     drag::{Drag, DragKind, Edges, anchored_location, resized},
     frame::{FramePart, TITLE_BAR_HEIGHT},
-    keybindings::{ShellAction, Shortcut, shortcut},
+    keybindings::{ShellAction, Shortcut, chosen_shortcut},
     lock::{stays_with_desktop, works_in_switcher, works_locked},
     placement::{placed_area, snap_target},
     pointer_hold::Push,
@@ -347,7 +347,8 @@ impl Compositor {
         self.input.is_super_alone = is_super(typed) && !has_given_shortcuts;
         self.input.is_super_down |= is_super(typed);
         let latin = key.raw_latin_sym_or_raw_current_sym().unwrap_or(typed);
-        let shortcut = shortcut(modifiers, typed, latin).filter(|found| !self.is_locked || works_locked(*found));
+        let shortcut = chosen_shortcut(&self.preferences.bindings, modifiers, typed, latin);
+        let shortcut = shortcut.filter(|found| !self.is_locked || works_locked(*found));
         let shortcut = shortcut.filter(|found| !has_given_shortcuts || stays_with_desktop(*found));
         let has_switcher = self.has_switcher();
         let shortcut = shortcut.filter(|found| !has_switcher || works_in_switcher(*found));
@@ -660,10 +661,18 @@ impl Compositor {
         if self.is_locked {
             return;
         }
+        let is_moving = self
+            .drag
+            .is_some_and(|drag| drag.window == id && matches!((drag.kind, kind), (DragKind::Move, DragKind::Move)));
         let Some(managed) = self.window_mut(id) else {
             return;
         };
+        if is_moving {
+            // A slow program can ask again for a drag that already began.
+            return;
+        }
         let frame_start = managed.frame();
+        let was_tiled = managed.tile.is_beside_others();
         if let DragKind::Resize(edges) = kind {
             if managed.placement != Placement::Floating {
                 return;
@@ -684,6 +693,7 @@ impl Compositor {
             window: id,
             kind,
             pointer_start,
+            was_tiled,
             frame_start,
         });
         if pointer_start != position {
@@ -834,6 +844,9 @@ impl Compositor {
                 {
                     managed.location = drag.frame_start.loc;
                     managed.tell_x11_place();
+                    if drag.was_tiled {
+                        managed.tile.put_back();
+                    }
                 }
             }
             DragKind::Resize(edges) => self.resize_dragged(drag, edges, Point::default()),
@@ -852,9 +865,13 @@ impl Compositor {
                 managed.location = drag.frame_start.loc;
             }
             self.place_window_on(drag.window, placement, self.screen_with_pointer());
+            if let (Placement::Tiled(side), true) = (placement, self.preferences.tiles_windows) {
+                self.snap_window(drag.window, side);
+            }
         }
         // The window may have come from another screen.
         self.tidy_workspaces();
+        self.tile_windows();
         self.tell_windows_their_screens();
         if let Some(toplevel) = self.window(drag.window).and_then(|managed| managed.window.toplevel()) {
             toplevel.with_pending_state(|state| state.states.unset(ToplevelFlag::Resizing));

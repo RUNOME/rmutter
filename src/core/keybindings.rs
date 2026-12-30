@@ -3,6 +3,7 @@
 use smithay::input::keyboard::{Keysym, ModifiersState};
 
 use super::{
+    bindings::Bindings,
     screens::Direction,
     window::{Placement, Side},
     workspaces::Step,
@@ -181,6 +182,11 @@ pub enum ShellAction {
     Launch(LaunchKey),
     ShowHelp,
     ToggleScreenReader,
+    /// Lets the screen turn with the computer, or keeps it as it is.
+    ToggleRotationLock,
+    ToggleTiling,
+    /// Runs a command of the user, counted from zero.
+    RunOwnCommand(usize),
     /// Turns the screen of the laptop by a quarter.
     TurnScreen,
     PowerButton,
@@ -244,6 +250,25 @@ fn terminal(typed: Keysym) -> Option<i32> {
 ///
 /// The typed key depends on the modifiers while the other one does not.
 pub(crate) fn shortcut(modifiers: &ModifiersState, typed: Keysym, key: Keysym) -> Option<Shortcut> {
+    dedicated_key(modifiers, typed).or_else(|| usual_shortcut(modifiers, key))
+}
+
+/// Returns what a key press means to the desktop of a user who may have changed the shortcuts.
+pub(crate) fn chosen_shortcut(
+    bindings: &Bindings,
+    modifiers: &ModifiersState,
+    typed: Keysym,
+    key: Keysym,
+) -> Option<Shortcut> {
+    let usual = || usual_shortcut(modifiers, key).filter(|shortcut| bindings.is_usual(*shortcut));
+    bindings
+        .chosen(modifiers, typed, key)
+        .or_else(|| dedicated_key(modifiers, typed))
+        .or_else(usual)
+}
+
+/// Returns what a key does that has a purpose printed on it.
+fn dedicated_key(modifiers: &ModifiersState, typed: Keysym) -> Option<Shortcut> {
     if let Some(number) = terminal(typed) {
         return Some(Shortcut::SwitchTerminal(number));
     }
@@ -253,9 +278,11 @@ pub(crate) fn shortcut(modifiers: &ModifiersState, typed: Keysym, key: Keysym) -
     if let Some(action) = special_key(modifiers, typed) {
         return Some(Shortcut::Shell(action));
     }
-    if let Some(launch) = LaunchKey::from_keysym(typed) {
-        return Some(Shortcut::Shell(ShellAction::Launch(launch)));
-    }
+    LaunchKey::from_keysym(typed).map(|launch| Shortcut::Shell(ShellAction::Launch(launch)))
+}
+
+/// Returns what keys mean as long as the user did not change them.
+fn usual_shortcut(modifiers: &ModifiersState, key: Keysym) -> Option<Shortcut> {
     if key == Keysym::Print {
         let part = match (modifiers.alt, modifiers.shift) {
             (true, _) => PicturePart::ActiveWindow,
@@ -325,6 +352,7 @@ fn special_key(modifiers: &ModifiersState, typed: Keysym) -> Option<ShellAction>
             is_held: false,
         },
         Keysym::XF86_RotateWindows => ShellAction::TurnScreen,
+        Keysym::XF86_RotationLockToggle => ShellAction::ToggleRotationLock,
         Keysym::XF86_PowerOff => ShellAction::PowerButton,
         _ => return None,
     })
@@ -368,6 +396,8 @@ fn super_shortcut(modifiers: &ModifiersState, key: Keysym) -> Option<Shortcut> {
     let is_held = true;
     Some(match key {
         Keysym::space => Shortcut::Shell(ShellAction::SwitchLayout { is_backward, is_held }),
+        Keysym::o => Shortcut::Shell(ShellAction::ToggleRotationLock),
+        Keysym::y => Shortcut::Shell(ShellAction::ToggleTiling),
         Keysym::p => Shortcut::Shell(ShellAction::SwitchScreens { is_backward, is_held }),
         Keysym::F1 => Shortcut::Shell(ShellAction::ShowHelp),
         Keysym::Escape => Shortcut::TakeShortcutsBack,

@@ -13,7 +13,7 @@ use smithay::{
 
 use tracing::warn;
 
-use super::{drag::Edges, frame::TITLE_BAR_HEIGHT, room::Pushed};
+use super::{drag::Edges, frame::TITLE_BAR_HEIGHT, room::Pushed, tiling::Tile};
 use crate::x11::KeyboardFocus;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
@@ -25,12 +25,20 @@ pub enum Side {
     Right,
 }
 
+/// One of several windows of the same height above each other, where the first is at the top.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Row {
+    pub place: usize,
+    pub count: usize,
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Placement {
     #[default]
     Floating,
     Maximized,
     Tiled(Side),
+    Stacked(Side, Row),
     Fullscreen,
 }
 
@@ -53,6 +61,7 @@ pub struct ManagedWindow {
     /// The placement to go back to after fullscreen.
     pub(crate) before_fullscreen: Placement,
     pub(crate) anchor: Option<ResizeAnchor>,
+    pub(super) tile: Tile,
     /// Set while the window makes room for the desktop.
     pub(super) pushed: Option<Pushed>,
     pub(crate) is_minimized: bool,
@@ -77,6 +86,7 @@ impl ManagedWindow {
             restore: None,
             before_fullscreen: Placement::Floating,
             anchor: None,
+            tile: Tile::new(id.0),
             pushed: None,
             is_minimized: false,
             has_desktop_frame: false,
@@ -165,7 +175,7 @@ impl ManagedWindow {
         match self.placement {
             // Programs drop their shadows when they fill the screen, but only after they learn of it.
             Placement::Maximized | Placement::Fullscreen => Rectangle::default(),
-            Placement::Floating | Placement::Tiled(_) => self.x11_shadows,
+            Placement::Floating | Placement::Tiled(_) | Placement::Stacked(..) => self.x11_shadows,
         }
     }
 

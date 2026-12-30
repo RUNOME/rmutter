@@ -52,6 +52,14 @@ pub fn placed_area(placement: Placement, work_area: Area, screen: Area) -> Optio
             (work_area.loc.x + half, work_area.loc.y).into(),
             (work_area.size.w - half, work_area.size.h).into(),
         )),
+        Placement::Stacked(side, row) => {
+            let column = placed_area(Placement::Tiled(side), work_area, screen)?;
+            // The rounding goes to the next window, so no row of the screen stays empty.
+            let edge = |place: usize| work_area.size.h * place as i32 / row.count.max(1) as i32;
+            let (top, bottom) = (edge(row.place), edge(row.place + 1));
+            let corner = (column.loc.x, column.loc.y + top);
+            Some(Rectangle::new(corner.into(), (column.size.w, bottom - top).into()))
+        }
     }
 }
 

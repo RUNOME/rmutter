@@ -205,6 +205,7 @@ impl Compositor {
         self.tidy_workspaces();
         self.tell_windows_their_screens();
         self.activate_window(id);
+        self.tile_windows();
         self.refresh_pointer();
         self.queue_redraw();
     }

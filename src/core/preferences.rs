@@ -11,6 +11,7 @@ use tracing::{debug, warn};
 
 use super::{
     arrangement::ScreenPreference,
+    bindings::Bindings,
     pointers::{self, MousePreferences, TouchpadPreferences},
     screens::automatic_scale_of,
     state::Compositor,
@@ -57,6 +58,8 @@ pub struct Preferences {
     pub key_repeat: Option<KeyRepeat>,
     /// Whether windows fill a part of the screen when they are dragged to its edge.
     pub has_active_edges: bool,
+    /// Whether several windows stand side by side on their own.
+    pub tiles_windows: bool,
     /// Names of a layout and its variant, where nothing means the one of the computer.
     pub keyboard_layout: (String, String),
     /// The command of the program that helps to type other languages, or nothing for none.
@@ -65,6 +68,8 @@ pub struct Preferences {
     pub screens: Vec<ScreenPreference>,
     /// Whether all screens show the same.
     pub is_mirroring: bool,
+    /// Shortcuts with other keys than usual.
+    pub bindings: Bindings,
 }
 
 impl Default for Preferences {
@@ -76,10 +81,12 @@ impl Default for Preferences {
             is_left_handed: false,
             key_repeat: Some(KeyRepeat::default()),
             has_active_edges: true,
+            tiles_windows: false,
             keyboard_layout: (String::new(), String::new()),
             input_method: Vec::new(),
             screens: Vec::new(),
             is_mirroring: false,
+            bindings: Bindings::default(),
         }
     }
 }
@@ -124,6 +131,7 @@ impl Compositor {
         let has_new_repeat = self.preferences.key_repeat != preferences.key_repeat;
         let has_new_screens = self.preferences.screens != preferences.screens
             || self.preferences.is_mirroring != preferences.is_mirroring;
+        let has_new_tiling = self.preferences.tiles_windows != preferences.tiles_windows;
         self.preferences = preferences;
         // The shell can call this while a frame is drawn, when the screen cannot change.
         self.handle.insert_idle(move |state| {
@@ -144,6 +152,9 @@ impl Compositor {
                 }
             });
             state.update_scale();
+            if has_new_tiling {
+                state.tiling_switched();
+            }
         });
     }
 

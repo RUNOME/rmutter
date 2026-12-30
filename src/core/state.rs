@@ -113,6 +113,8 @@ pub struct Compositor {
     pub(crate) backend: Option<Backend>,
     /// Whether the lid of a laptop covers its screen.
     pub(crate) is_lid_closed: bool,
+    /// Whether a laptop is folded to a tablet, or nothing when no switch tells.
+    pub(crate) is_folded: Option<bool>,
     /// The main screen, which has the panel and the workspaces.
     pub(crate) output: Option<Output>,
     /// The other screens from left to right.
@@ -249,6 +251,7 @@ impl Compositor {
             socket_name,
             backend: None,
             is_lid_closed: false,
+            is_folded: None,
             output: None,
             other_outputs: Vec::new(),
             mirrors: Vec::new(),

@@ -17,6 +17,7 @@ pub use crate::{
     compositor::{Actor, Texture},
     core::{
         arrangement::{ScreenMode, ScreenPreference, ScreenSide, ScreenTurn},
+        bindings::{Bindings, BoundAction, KeyChord, action_names, usual_action},
         capture::Picture,
         frame::{FramePart, TITLE_BAR_HEIGHT, TitleBar, title_buttons},
         input::MouseButton,

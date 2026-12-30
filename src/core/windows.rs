@@ -110,7 +110,7 @@ impl Compositor {
     }
 
     /// Returns the window that a dialog belongs to.
-    fn parent_of(&self, id: WindowId) -> Option<&ManagedWindow> {
+    pub(super) fn parent_of(&self, id: WindowId) -> Option<&ManagedWindow> {
         let child = &self.window(id)?.window;
         if let Some(toplevel) = child.toplevel() {
             return self.window(self.window_of(&toplevel.parent()?)?);
@@ -218,13 +218,14 @@ impl Compositor {
         managed.tell_x11_place();
         self.tell_windows_their_screens();
         if is_floating && can_resize && opens_maximized(size, work_area) {
-            self.place_window(id, Placement::Maximized);
+            self.place_window_on(id, Placement::Maximized, screen);
             if let Some(managed) = self.window_mut(id) {
                 managed.restore = Some(comfortable_frame(size, work_area));
             }
         }
         self.tidy_workspaces();
         self.activate_window(id);
+        self.tile_new_window(id);
     }
 
     /// Reacts to a new picture of a window that is already open.
@@ -276,6 +277,7 @@ impl Compositor {
             self.focus_most_recent();
         }
         self.tidy_workspaces();
+        self.tile_windows();
         self.refresh_pointer();
         self.queue_redraw();
     }
@@ -308,7 +310,7 @@ impl Compositor {
         let Some(managed) = self.window_mut(id) else {
             return;
         };
-        managed.is_minimized = false;
+        let was_minimized = std::mem::replace(&mut managed.is_minimized, false);
         tell_x11_hidden(managed, false);
         let workspace = managed.workspace;
         if self.workspaces.activate(workspace) {
@@ -317,6 +319,9 @@ impl Compositor {
         }
         self.raise(id);
         self.set_focus(Some(id));
+        if was_minimized {
+            self.tile_windows();
+        }
         self.refresh_pointer();
     }
 
@@ -384,15 +389,24 @@ impl Compositor {
         if self.focused == Some(id) {
             self.focus_most_recent();
         }
+        self.tile_windows();
         self.refresh_pointer();
         self.queue_redraw();
     }
 
     /// Lets a window fill an area, or go back to its own size.
     pub fn place_window(&mut self, id: WindowId, placement: Placement) {
+        if let (Placement::Tiled(side), true) = (placement, self.preferences.tiles_windows) {
+            self.snap_window(id, side);
+            return;
+        }
+        if placement == Placement::Floating {
+            self.take_out_of_tile(id);
+        }
         if let Some(managed) = self.window(id) {
             self.place_window_on(id, placement, self.screen_of(managed));
         }
+        self.tile_windows();
     }
 
     /// Lets a window fill an area of a screen, or go back to its own size on it.
@@ -451,6 +465,7 @@ impl Compositor {
             }
         }
         self.tidy_workspaces();
+        self.tile_windows();
         self.tell_windows_their_screens();
         self.update_x11_screen();
         self.queue_redraw();
@@ -489,6 +504,7 @@ impl Compositor {
         if self.focused == Some(id) {
             self.focus_most_recent();
         }
+        self.tile_windows();
         self.queue_redraw();
     }
 
@@ -497,6 +513,7 @@ impl Compositor {
         if let Some(managed) = self.window_mut(id) {
             managed.is_above = is_above;
         }
+        self.tile_windows();
         self.raise(id);
         self.match_x11_stacking();
         self.queue_redraw();
@@ -599,6 +616,7 @@ impl Compositor {
             managed.workspace = index;
         }
         self.activate_window(id);
+        self.tile_windows();
     }
 }
 
@@ -668,14 +686,24 @@ pub(super) fn apply_placement(managed: &ManagedWindow, size: Option<Size<i32, Lo
         return;
     };
     let placement = managed.placement;
-    let is_tiled = matches!(placement, Placement::Tiled(_));
+    let (side, row) = match placement {
+        Placement::Tiled(side) => (Some(side), None),
+        Placement::Stacked(side, row) => (Some(side), Some(row)),
+        _ => (None, None),
+    };
     let flags = [
         (ToplevelFlag::Maximized, placement == Placement::Maximized),
         (ToplevelFlag::Fullscreen, placement == Placement::Fullscreen),
-        (ToplevelFlag::TiledTop, is_tiled),
-        (ToplevelFlag::TiledBottom, is_tiled),
-        (ToplevelFlag::TiledLeft, placement == Placement::Tiled(Side::Left)),
-        (ToplevelFlag::TiledRight, placement == Placement::Tiled(Side::Right)),
+        (
+            ToplevelFlag::TiledTop,
+            side.is_some() && row.is_none_or(|row| row.place == 0),
+        ),
+        (
+            ToplevelFlag::TiledBottom,
+            side.is_some() && row.is_none_or(|row| row.place + 1 == row.count),
+        ),
+        (ToplevelFlag::TiledLeft, side == Some(Side::Left)),
+        (ToplevelFlag::TiledRight, side == Some(Side::Right)),
     ];
     toplevel.with_pending_state(|state| {
         for (flag, is_set) in flags {
