@@ -140,6 +140,21 @@ impl DndGrabHandler for Compositor {
     }
 }
 
+/// Marks tokens of programs that the desktop itself started for the user.
+struct FromDesktop;
+
+impl Compositor {
+    /// Returns what lets a program that starts now show its window over the others.
+    pub(crate) fn new_start_token(&mut self) -> String {
+        let tokens = &mut self.protocols.xdg_activation;
+        tokens.retain_tokens(|_, data| data.timestamp.elapsed().as_secs() < ACTIVATION_TOKEN_SECONDS);
+        let data = XdgActivationTokenData::default();
+        data.user_data.insert_if_missing_threadsafe(|| FromDesktop);
+        let (token, _) = tokens.create_external_token(data);
+        token.to_string()
+    }
+}
+
 impl XdgActivationHandler for Compositor {
     fn activation_state(&mut self) -> &mut XdgActivationState {
         &mut self.protocols.xdg_activation
@@ -153,7 +168,8 @@ impl XdgActivationHandler for Compositor {
             .as_ref()
             .is_some_and(|(serial, _)| last_input.iter().flatten().any(|last| serial.is_no_older_than(last)));
         let is_recent = data.timestamp.elapsed().as_secs() < ACTIVATION_TOKEN_SECONDS;
-        if follows_input
+        let is_from_desktop = data.user_data.get::<FromDesktop>().is_some();
+        if (follows_input || is_from_desktop)
             && is_recent
             && let Some(id) = self.window_of(&surface)
         {

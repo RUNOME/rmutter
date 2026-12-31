@@ -405,6 +405,7 @@ impl Compositor {
         command
             .args(arguments)
             .env_remove("DISPLAY")
+            .env("XDG_ACTIVATION_TOKEN", self.new_start_token())
             .envs(self.program_variables())
             .env("XDG_SESSION_TYPE", "wayland")
             .env("XDG_CURRENT_DESKTOP", "RUNOME:GNOME");
