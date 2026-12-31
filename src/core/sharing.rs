@@ -21,7 +21,7 @@ use super::{
     windows::Hit,
 };
 use crate::{
-    backends::Backend,
+    backends::{BACKDROP, Backend},
     compositor::{SceneElement, cursor::CursorPictures},
 };
 
@@ -145,7 +145,7 @@ impl Canvas {
         let (width_px, height_px) = size_px(self.size)?;
         draw_into(
             renderer,
-            (&mut self.texture, self.size),
+            (&mut self.texture, self.size, BACKDROP),
             (&mut self.damage, age),
             elements,
             |pixels_rgba| {

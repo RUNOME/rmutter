@@ -525,14 +525,27 @@ impl Compositor {
             Some(Hit::Frame(..)) | None => None,
         };
         if focus.is_none() {
-            let icon = self
-                .input
-                .hovered_frame
-                .map_or(CursorIcon::Default, |(_, part)| part.cursor());
+            let icon = match self.input.hovered_frame {
+                Some((_, part)) => part.cursor(),
+                None if is_on_shell => self.with_shell(|shell, _| shell.pointer_shape()).unwrap_or_default(),
+                None => CursorIcon::Default,
+            };
             self.cursor = CursorImageStatus::Named(icon);
         }
         self.send_motion(position, focus, time);
         self.update_pointer_hold();
+    }
+
+    /// Closes the menu that a program has open, so that the pointer reaches the shell.
+    pub fn close_program_menu(&mut self) {
+        self.close_popups(InputTime::now());
+    }
+
+    fn close_popups(&mut self, time: InputTime) {
+        if self.pointer.is_grabbed() {
+            let pointer = self.pointer.clone();
+            pointer.unset_grab(self, SERIAL_COUNTER.next_serial(), time);
+        }
     }
 
     /// Tells the shell where the pointer is and returns whether something of the shell is there.
@@ -560,10 +573,8 @@ impl Compositor {
             return;
         } else if self.button_for_shell(code, is_pressed, position) {
             // Popups of programs close when the user clicks something else.
-            if is_pressed && self.pointer.is_grabbed() {
-                self.pointer
-                    .clone()
-                    .unset_grab(self, SERIAL_COUNTER.next_serial(), time);
+            if is_pressed {
+                self.close_popups(time);
             }
             return;
         } else if is_pressed && !self.pointer.is_grabbed() {

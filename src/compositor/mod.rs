@@ -28,6 +28,7 @@ use tracing::warn;
 
 use self::inset::InsetElement;
 use crate::core::{
+    capture::Picture,
     frame::TitleBar,
     screens::area_of,
     state::Compositor,
@@ -44,15 +45,24 @@ pub struct Texture {
 
 impl Texture {
     pub fn new(canvas: &Canvas) -> Self {
-        let (width_px, height_px) = (canvas.width_px() as i32, canvas.height_px() as i32);
-        let buffer = MemoryRenderBuffer::from_slice(
-            canvas.pixels(),
-            Fourcc::Abgr8888,
-            (width_px, height_px),
-            1,
-            Transform::Normal,
-            None,
-        );
+        let size_px = (canvas.width_px() as i32, canvas.height_px() as i32);
+        Self::from_pixels(canvas.pixels(), size_px, Fourcc::Abgr8888)
+    }
+
+    /// Shows a picture that was taken.
+    pub fn from_picture(picture: &Picture) -> Self {
+        let format = if picture.is_opaque {
+            Fourcc::Xbgr8888
+        } else {
+            Fourcc::Abgr8888
+        };
+        let size_px = (picture.width_px as i32, picture.height_px as i32);
+        Self::from_pixels(&picture.pixels_rgba, size_px, format)
+    }
+
+    fn from_pixels(pixels: &[u8], (width_px, height_px): (i32, i32), format: Fourcc) -> Self {
+        let size_px = (width_px, height_px);
+        let buffer = MemoryRenderBuffer::from_slice(pixels, format, size_px, 1, Transform::Normal, None);
         Self {
             buffer,
             width_px,
@@ -129,18 +139,19 @@ impl View {
 }
 
 impl Compositor {
-    /// Returns the pointer as if it were at another place, which the shell sees.
+    /// Returns the pointer as if it were at another place, which the shell sees, on a picture that starts somewhere.
     pub(crate) fn pointer_at(
         &mut self,
         renderer: &mut GlesRenderer,
-        output: &Output,
+        origin: Point<i32, Logical>,
+        scale: f64,
         place: Point<f64, Logical>,
     ) -> Vec<SceneElement> {
         let place = place + self.screen().loc.to_f64();
         let shift = self.pointer.current_location() - place;
         let view = View {
-            origin: area_of(output).loc + shift.to_i32_round(),
-            scale: output.current_scale().fractional_scale(),
+            origin: origin + shift.to_i32_round(),
+            scale,
         };
         let mut elements = Vec::new();
         self.add_pointer_pictures(renderer, view, &mut elements);

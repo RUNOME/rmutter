@@ -8,7 +8,7 @@ mod x11;
 
 pub use smithay::{
     backend::input::TouchSlot as Finger,
-    input::keyboard::Keysym,
+    input::{keyboard::Keysym, pointer::CursorIcon},
     utils::{Logical, Point, Rectangle, Size},
 };
 

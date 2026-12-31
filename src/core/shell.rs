@@ -2,7 +2,7 @@
 
 use smithay::{
     backend::input::TouchSlot as Finger,
-    input::keyboard::Keysym,
+    input::{keyboard::Keysym, pointer::CursorIcon},
     utils::{Logical, Rectangle},
 };
 
@@ -90,6 +90,11 @@ pub trait Shell {
     /// Returns whether the pointer is over something the shell drew.
     fn pointer_moved(&mut self, compositor: &mut Compositor, position: rtk::Point) -> bool;
 
+    /// Returns the shape of the pointer over something the shell drew.
+    fn pointer_shape(&self) -> CursorIcon {
+        CursorIcon::Default
+    }
+
     /// Returns whether the shell used the button.
     fn button(
         &mut self,
@@ -147,6 +152,8 @@ pub trait Shell {
         true
     }
 
-    /// Receives the picture that was asked for with [`Compositor::take_picture`], or nothing when that failed.
+    /// Receives pictures in the order they were asked for, such as with [`Compositor::take_picture`].
+    ///
+    /// There is none when that failed.
     fn picture_taken(&mut self, _compositor: &mut Compositor, _picture: Option<Picture>) {}
 }

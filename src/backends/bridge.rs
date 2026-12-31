@@ -129,7 +129,7 @@ impl Bridge {
                 let mut copied = Ok(());
                 let states = draw_into(
                     main,
-                    (texture, self.size),
+                    (texture, self.size, BACKDROP),
                     (&mut self.damage, age),
                     elements,
                     |pixels| {
