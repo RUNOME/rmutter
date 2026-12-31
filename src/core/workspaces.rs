@@ -8,6 +8,9 @@ pub enum Step {
     Last,
 }
 
+/// There is always one to go to from the first.
+const MIN_COUNT: usize = 2;
+
 /// Counts the workspaces and remembers which one is shown.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Workspaces {
@@ -17,7 +20,10 @@ pub struct Workspaces {
 
 impl Default for Workspaces {
     fn default() -> Self {
-        Self { count: 1, active: 0 }
+        Self {
+            count: MIN_COUNT,
+            active: 0,
+        }
     }
 }
 
@@ -63,8 +69,12 @@ impl Workspaces {
                 kept += 1;
             }
         }
-        self.active = new_numbers.get(self.active).copied().unwrap_or(kept);
-        self.count = kept + 1;
+        self.active = if kept == 0 {
+            self.active.min(MIN_COUNT - 1)
+        } else {
+            new_numbers.get(self.active).copied().unwrap_or(kept)
+        };
+        self.count = MIN_COUNT.max(kept + 1);
         new_numbers
     }
 }
@@ -94,10 +104,18 @@ mod tests {
     }
 
     #[test]
-    fn closing_the_last_window_leaves_one_workspace() {
-        let mut workspaces = with(2, 0);
+    fn closing_the_last_window_leaves_two_workspaces() {
+        let mut workspaces = with(3, 0);
         workspaces.tidy(&[]);
-        assert_eq!(workspaces, with(1, 0));
+        assert_eq!(workspaces, with(MIN_COUNT, 0));
+    }
+
+    #[test]
+    fn the_second_workspace_can_be_shown_while_both_are_empty() {
+        let mut workspaces = Workspaces::default();
+        assert!(workspaces.activate(1));
+        workspaces.tidy(&[]);
+        assert_eq!(workspaces, with(MIN_COUNT, 1));
     }
 
     #[test]

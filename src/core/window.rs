@@ -7,7 +7,7 @@ use smithay::{
     wayland::{
         compositor::with_states,
         seat::WaylandFocus,
-        shell::xdg::{SurfaceCachedState, XdgToplevelSurfaceData},
+        shell::xdg::{SurfaceCachedState, XdgToplevelSurfaceData, dialog::ToplevelDialogHint},
     },
 };
 
@@ -69,6 +69,8 @@ pub struct ManagedWindow {
     pub(super) has_desktop_frame: bool,
     /// Whether it stays in front of the windows without this.
     pub(crate) is_above: bool,
+    /// Whether it is in view on every workspace.
+    pub(crate) is_on_all_workspaces: bool,
     /// The offset and total size of the shadows an X11 program draws around a floating window.
     x11_shadows: Rectangle<i32, Logical>,
     /// Set once the program has drawn the window.
@@ -91,6 +93,7 @@ impl ManagedWindow {
             is_minimized: false,
             has_desktop_frame: false,
             is_above: false,
+            is_on_all_workspaces: false,
             x11_shadows: Rectangle::default(),
             is_mapped: false,
         }
@@ -98,6 +101,21 @@ impl ManagedWindow {
 
     pub fn id(&self) -> WindowId {
         self.id
+    }
+
+    /// Returns whether the window is a question that has to be answered before anything else.
+    pub(crate) fn is_modal(&self) -> bool {
+        if let Some(surface) = self.window.x11_surface() {
+            return surface.is_modal();
+        }
+        let Some(toplevel) = self.window.toplevel() else {
+            return false;
+        };
+        with_states(toplevel.wl_surface(), |states| {
+            let data = states.data_map.get::<XdgToplevelSurfaceData>();
+            data.and_then(|data| data.lock().ok())
+                .is_some_and(|data| data.dialog_hint == ToplevelDialogHint::Modal)
+        })
     }
 
     pub fn workspace(&self) -> usize {
@@ -111,6 +129,11 @@ impl ManagedWindow {
     /// Returns whether it stays in front of other windows.
     pub fn is_above(&self) -> bool {
         self.is_above
+    }
+
+    /// Returns whether it is in view on every workspace.
+    pub fn is_on_all_workspaces(&self) -> bool {
+        self.is_on_all_workspaces
     }
 
     pub fn is_minimized(&self) -> bool {

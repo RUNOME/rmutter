@@ -124,8 +124,61 @@ impl Compositor {
         })
     }
 
+    /// Returns a window and all dialogs that belong to it or to each other, each after its parent.
+    fn family_of(&self, id: WindowId) -> Vec<WindowId> {
+        let mut family = vec![id];
+        let mut position = 0;
+        while let Some(parent) = family.get(position).copied() {
+            let is_dialog = |other: &WindowId| self.parent_of(*other).is_some_and(|managed| managed.id == parent);
+            // Programs can say that two windows belong to each other, so none is listed twice.
+            let is_new = |other: &WindowId| !family.contains(other);
+            let ids = self.windows.iter().map(|managed| managed.id);
+            let dialogs: Vec<WindowId> = ids.filter(is_new).filter(is_dialog).collect();
+            family.extend(dialogs);
+            position += 1;
+        }
+        family
+    }
+
+    /// Returns the window that a question is about, or the window itself if it asks nothing.
+    fn asked_window(&self, id: WindowId) -> WindowId {
+        let mut asked = id;
+        for _ in 0..self.windows.len() {
+            let parent = self
+                .window(asked)
+                .filter(|managed| managed.is_modal())
+                .and_then(|managed| self.parent_of(managed.id));
+            let Some(parent) = parent else {
+                break;
+            };
+            asked = parent.id;
+        }
+        asked
+    }
+
+    /// Returns the question that has to be answered before a window can be used, or the window itself.
+    fn window_to_use(&self, id: WindowId) -> WindowId {
+        let mut used = id;
+        for _ in 0..self.windows.len() {
+            let is_question = |managed: &&ManagedWindow| {
+                managed.is_modal() && self.parent_of(managed.id).is_some_and(|parent| parent.id == used)
+            };
+            let Some(question) = self.windows().rev().find(is_question) else {
+                break;
+            };
+            used = question.id;
+        }
+        used
+    }
+
     /// Puts a window in front of the others, with its dialogs in front of it.
     fn raise(&mut self, id: WindowId) {
+        for member in self.family_of(id) {
+            self.raise_alone(member);
+        }
+    }
+
+    fn raise_alone(&mut self, id: WindowId) {
         let Some(index) = self.windows.iter().position(|managed| managed.id == id) else {
             return;
         };
@@ -139,16 +192,19 @@ impl Compositor {
             last_below.map_or(0, |index| index + 1)
         };
         self.windows.insert(place, managed);
-        let is_dialog = |other: &WindowId| self.parent_of(*other).is_some_and(|parent| parent.id == id);
-        let dialogs: Vec<WindowId> = self
-            .windows
-            .iter()
-            .map(|managed| managed.id)
-            .filter(is_dialog)
-            .collect();
-        for dialog in dialogs {
-            self.raise(dialog);
+    }
+
+    /// Hides a window with its dialogs, or shows them again, and returns whether that changed something.
+    fn set_minimized(&mut self, id: WindowId, is_minimized: bool) -> bool {
+        let mut has_changed = false;
+        for member in self.family_of(id) {
+            if let Some(managed) = self.window_mut(member) {
+                has_changed |= managed.is_minimized != is_minimized;
+                managed.is_minimized = is_minimized;
+                tell_x11_hidden(managed, is_minimized);
+            }
         }
+        has_changed
     }
 
     pub(crate) fn add_window(&mut self, window: Window) {
@@ -193,6 +249,7 @@ impl Compositor {
             None => self.screen_with_pointer(),
         };
         let work_area = self.work_area(screen);
+        let is_on_all_workspaces = parent.is_some_and(ManagedWindow::is_on_all_workspaces);
         let parent = parent.map(ManagedWindow::frame);
         let taken: Vec<_> = self.visible_windows().map(|managed| managed.location).collect();
         let active = self.workspaces.active();
@@ -202,6 +259,7 @@ impl Compositor {
         managed.is_mapped = true;
         managed.remember_x11_shadows();
         managed.workspace = active;
+        managed.is_on_all_workspaces |= is_on_all_workspaces;
         let size = managed.frame().size;
         let can_resize = managed.can_resize();
         let is_floating = managed.placement == Placement::Floating;
@@ -283,21 +341,22 @@ impl Compositor {
     }
 
     pub(crate) fn tidy_workspaces(&mut self) {
-        let on_other_screens: Vec<WindowId> = self
+        // Some windows are in view on every workspace, so they keep none of them.
+        let always_in_view: Vec<WindowId> = self
             .windows()
-            .filter(|managed| !self.is_on_main_screen(managed))
+            .filter(|managed| managed.is_on_all_workspaces || !self.is_on_main_screen(managed))
             .map(ManagedWindow::id)
             .collect();
-        let on_main_screen = |managed: &&ManagedWindow| !on_other_screens.contains(&managed.id);
+        let has_own_workspace = |managed: &&ManagedWindow| !always_in_view.contains(&managed.id);
         let occupied: Vec<usize> = self
             .windows()
-            .filter(on_main_screen)
+            .filter(has_own_workspace)
             .map(|managed| managed.workspace)
             .collect();
         let new_numbers = self.workspaces.tidy(&occupied);
         let active = self.workspaces.active();
         for managed in &mut self.windows {
-            if on_other_screens.contains(&managed.id) {
+            if always_in_view.contains(&managed.id) {
                 managed.workspace = active;
             } else if let Some(number) = new_numbers.get(managed.workspace) {
                 managed.workspace = *number;
@@ -307,18 +366,18 @@ impl Compositor {
 
     /// Brings a window to the front, along with its workspace.
     pub fn activate_window(&mut self, id: WindowId) {
-        let Some(managed) = self.window_mut(id) else {
+        let Some(workspace) = self.window(id).map(|managed| managed.workspace) else {
             return;
         };
-        let was_minimized = std::mem::replace(&mut managed.is_minimized, false);
-        tell_x11_hidden(managed, false);
-        let workspace = managed.workspace;
+        let asked = self.asked_window(id);
+        let was_minimized = self.set_minimized(asked, false);
         if self.workspaces.activate(workspace) {
             self.tidy_workspaces();
             self.workspace_changed();
         }
+        self.raise(asked);
         self.raise(id);
-        self.set_focus(Some(id));
+        self.set_focus(Some(self.window_to_use(id)));
         if was_minimized {
             self.tile_windows();
         }
@@ -382,11 +441,13 @@ impl Compositor {
     }
 
     pub fn minimize_window(&mut self, id: WindowId) {
-        if let Some(managed) = self.window_mut(id) {
-            managed.is_minimized = true;
-            tell_x11_hidden(managed, true);
-        }
-        if self.focused == Some(id) {
+        // A window cannot be used while its question is hidden, so both go together.
+        let asked = self.asked_window(id);
+        self.set_minimized(asked, true);
+        if self
+            .focused
+            .is_some_and(|focused| self.window(focused).is_some_and(ManagedWindow::is_minimized))
+        {
             self.focus_most_recent();
         }
         self.tile_windows();
@@ -497,11 +558,13 @@ impl Compositor {
     /// Takes a window to another workspace without following it.
     pub fn move_to_workspace(&mut self, id: WindowId, workspace: usize) {
         let last = self.workspaces.count() - 1;
-        if let Some(managed) = self.window_mut(id) {
-            managed.workspace = workspace.min(last);
+        for member in self.family_of(self.asked_window(id)) {
+            if let Some(managed) = self.window_mut(member) {
+                managed.workspace = workspace.min(last);
+            }
         }
         self.tidy_workspaces();
-        if self.focused == Some(id) {
+        if self.visible_windows().all(|managed| Some(managed.id) != self.focused) {
             self.focus_most_recent();
         }
         self.tile_windows();
@@ -516,6 +579,18 @@ impl Compositor {
         self.tile_windows();
         self.raise(id);
         self.match_x11_stacking();
+        self.queue_redraw();
+    }
+
+    /// Keeps a window and its dialogs in view on every workspace, or stops that.
+    pub fn set_on_all_workspaces(&mut self, id: WindowId, is_on_all: bool) {
+        for member in self.family_of(self.asked_window(id)) {
+            if let Some(managed) = self.window_mut(member) {
+                managed.is_on_all_workspaces = is_on_all;
+            }
+        }
+        self.tidy_workspaces();
+        self.tile_windows();
         self.queue_redraw();
     }
 

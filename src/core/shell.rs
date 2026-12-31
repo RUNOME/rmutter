@@ -45,6 +45,8 @@ pub enum MenuPlace {
     /// The free part of the desktop.
     Desktop,
     Window(WindowId),
+    /// The window in use, whose menu was opened with the keyboard.
+    FocusedWindow(WindowId),
 }
 
 /// Draws the desktop and reacts to input that is not for a program, in positions that start at the main screen.

@@ -659,7 +659,7 @@ impl Compositor {
     fn show_focused_menu(&mut self) {
         let focused = self.focused.and_then(|id| self.window(id));
         if let Some((id, frame)) = focused.map(|managed| (managed.id, managed.frame())) {
-            self.show_menu(MenuPlace::Window(id), frame.loc.to_f64());
+            self.show_menu(MenuPlace::FocusedWindow(id), frame.loc.to_f64());
         }
     }
 

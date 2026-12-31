@@ -36,6 +36,7 @@ use smithay::{
         presentation::PresentationState,
         relative_pointer::RelativePointerManagerState,
         selection::{data_device::DataDeviceState, primary_selection::PrimarySelectionState},
+        shell::xdg::dialog::{XdgDialogHandler, XdgDialogState},
         shell::xdg::{XdgShellState, decoration::XdgDecorationState},
         shm::ShmState,
         single_pixel_buffer::SinglePixelBufferState,
@@ -90,6 +91,7 @@ impl Protocols {
         TextInputManagerState::new::<Compositor>(display);
         ViewporterState::new::<Compositor>(display);
         XdgDecorationState::new::<Compositor>(display);
+        XdgDialogState::new::<Compositor>(display);
         VirtualKeyboardManagerState::new::<Compositor, _>(display, input_method::may_use_keys);
         Self {
             compositor: CompositorState::new::<Compositor>(display),
@@ -115,5 +117,8 @@ impl XdgForeignHandler for Compositor {
         &mut self.protocols.xdg_foreign
     }
 }
+
+/// Windows say for themselves whether they are questions, which is read when it matters.
+impl XdgDialogHandler for Compositor {}
 
 smithay::delegate_dispatch2!(Compositor);

@@ -101,9 +101,11 @@ impl Compositor {
         managed.is_mapped
             && !managed.is_minimized
             && !managed.is_above
+            && !managed.is_on_all_workspaces
             && !managed.tile.is_loose
             && managed.can_resize()
             && kind.is_none_or(|kind| kind == WmWindowType::Normal)
+            && !managed.is_modal()
             && self.parent_of(managed.id).is_none()
     }
 
