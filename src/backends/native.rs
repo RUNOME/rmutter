@@ -1,6 +1,6 @@
 //! Shows the desktop on a screen of this computer.
 
-use std::path::Path;
+use std::{io, path::Path};
 
 use smithay::{
     backend::{
@@ -56,6 +56,7 @@ use crate::{
     core::{
         arrangement::ScreenMode,
         controllers,
+        gray::{ColorMatrix, gray_matrix},
         preferences::Preferences,
         screens::is_built_in,
         state::{Compositor, StartError},
@@ -212,8 +213,8 @@ impl NativeBackend {
         }
     }
 
-    /// Gives all screens the color the user wants for this time of the day.
-    pub fn show_warmth(&self, state: &Compositor) {
+    /// Gives all screens the colors the user wants now.
+    pub fn show_colors(&self, state: &Compositor) {
         if !self.is_active {
             return;
         }
@@ -226,7 +227,8 @@ impl NativeBackend {
             let changed = device.get_crtc(crtc).and_then(|info| {
                 let length = info.gamma_length() as usize;
                 let [red, green, blue] = color_shares(state.warmth_kelvin).map(|share| level_table(length, share));
-                device.set_gamma(crtc, &red, &green, &blue)
+                device.set_gamma(crtc, &red, &green, &blue)?;
+                set_color_matrix(device, crtc, state.is_gray.then(gray_matrix))
             });
             if let Err(error) = changed {
                 warn!(%error, name = screen.output.name(), "The screen keeps its colors");
@@ -385,7 +387,7 @@ impl NativeBackend {
             self.set_up_screen(state, index);
         }
         self.spread_desktop(state);
-        self.show_warmth(state);
+        self.show_colors(state);
         state.queue_redraw();
     }
 
@@ -816,6 +818,37 @@ fn wait_one_frame(state: &Compositor, screen: &mut Screen) {
         error!(%error, "Could not schedule the next frame");
         screen.is_waiting = false;
     }
+}
+
+/// Lets a screen mix its colors by a matrix, or shows them as they are.
+fn set_color_matrix(device: &DrmDevice, crtc: crtc::Handle, matrix: Option<ColorMatrix>) -> io::Result<()> {
+    const PROPERTY: &str = "CTM";
+    const NO_MATRIX: u64 = 0;
+    let properties = device.get_properties(crtc)?;
+    let known = properties.iter().find_map(|(handle, value)| {
+        let info = device.get_property(*handle).ok()?;
+        (info.name().to_str() == Ok(PROPERTY)).then_some((*handle, *value))
+    });
+    let Some((property, old)) = known else {
+        return match matrix {
+            Some(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "the graphics card cannot mix colors",
+            )),
+            None => Ok(()),
+        };
+    };
+    let Some(matrix) = matrix else {
+        return match old {
+            NO_MATRIX => Ok(()),
+            _ => device.set_property(crtc, property, NO_MATRIX),
+        };
+    };
+    let blob: u64 = device.create_property_blob(&matrix)?.into();
+    let shown = device.set_property(crtc, property, blob);
+    // The screen keeps its own hold on the matrix.
+    device.destroy_property_blob(blob)?;
+    shown
 }
 
 fn connector_name(connector: &connector::Info) -> String {

@@ -45,7 +45,7 @@ impl Compositor {
         self.warmth_kelvin = kelvin;
         // The shell can call this while a frame is drawn, when the screen cannot change.
         self.handle.insert_idle(|state| {
-            state.with_native(|state, native| native.show_warmth(state));
+            state.with_native(|state, native| native.show_colors(state));
         });
     }
 }

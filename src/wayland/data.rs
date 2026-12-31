@@ -1,6 +1,6 @@
 //! Clipboard, drag and drop, and requests to come to the front.
 
-use std::{fs::File, io::Write, os::fd::OwnedFd, sync::Arc, thread};
+use std::{fs::File, io::Write, os::fd::OwnedFd, sync::Arc, thread, time::Instant};
 
 use smithay::{
     input::{
@@ -145,13 +145,18 @@ struct FromDesktop;
 
 impl Compositor {
     /// Returns what lets a program that starts now show its window over the others.
-    pub(crate) fn new_start_token(&mut self) -> String {
+    pub fn new_start_token(&mut self) -> String {
         let tokens = &mut self.protocols.xdg_activation;
         tokens.retain_tokens(|_, data| data.timestamp.elapsed().as_secs() < ACTIVATION_TOKEN_SECONDS);
         let data = XdgActivationTokenData::default();
         data.user_data.insert_if_missing_threadsafe(|| FromDesktop);
         let (token, _) = tokens.create_external_token(data);
         token.to_string()
+    }
+
+    /// Lets the next window that asks for it come to the front, because the user chose something in another program.
+    pub fn expect_window(&mut self) {
+        self.window_expected_at = Some(Instant::now());
     }
 }
 
@@ -169,10 +174,14 @@ impl XdgActivationHandler for Compositor {
             .is_some_and(|(serial, _)| last_input.iter().flatten().any(|last| serial.is_no_older_than(last)));
         let is_recent = data.timestamp.elapsed().as_secs() < ACTIVATION_TOKEN_SECONDS;
         let is_from_desktop = data.user_data.get::<FromDesktop>().is_some();
-        if (follows_input || is_from_desktop)
+        let is_expected = self
+            .window_expected_at
+            .is_some_and(|time| time.elapsed().as_secs() < ACTIVATION_TOKEN_SECONDS);
+        if (follows_input || is_from_desktop || is_expected)
             && is_recent
             && let Some(id) = self.window_of(&surface)
         {
+            self.window_expected_at = None;
             self.activate_window(id);
         }
     }

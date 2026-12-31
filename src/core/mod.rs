@@ -7,6 +7,7 @@ pub(crate) mod controllers;
 pub mod drag;
 pub mod frame;
 mod gestures;
+pub(crate) mod gray;
 pub mod input;
 mod input_method;
 pub mod keybindings;

@@ -135,6 +135,8 @@ pub struct Compositor {
     /// Pictures of the pointer, unless another desktop draws it.
     pub(crate) cursor_pictures: Option<CursorPictures>,
     pub(crate) drag_icon: Option<WlSurface>,
+    /// When the user chose something that another program shows in its window.
+    pub(crate) window_expected_at: Option<Instant>,
     pub(crate) drag: Option<Drag>,
     /// Every window from back to front.
     pub(crate) windows: Vec<ManagedWindow>,
@@ -146,6 +148,8 @@ pub struct Compositor {
     pub(crate) preferences: Preferences,
     /// The color of the screens in the evening, or nothing for the usual one.
     pub(crate) warmth_kelvin: Option<u32>,
+    /// Whether the screens show no colors.
+    pub(crate) is_gray: bool,
     pub(crate) sharing: Sharing,
     /// The scale from the command line.
     pub(crate) forced_scale: Option<f64>,
@@ -266,6 +270,7 @@ impl Compositor {
             cursor: CursorImageStatus::default_named(),
             cursor_pictures: None,
             drag_icon: None,
+            window_expected_at: None,
             drag: None,
             windows: Vec::new(),
             focus_order: Vec::new(),
@@ -274,6 +279,7 @@ impl Compositor {
             workspaces: Workspaces::default(),
             preferences: Preferences::default(),
             warmth_kelvin: None,
+            is_gray: false,
             sharing: Sharing::default(),
             forced_scale: None,
             insets: shell.insets(),
