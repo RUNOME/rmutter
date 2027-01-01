@@ -438,6 +438,7 @@ impl Compositor {
         {
             warn!(%error, "Could not close an X11 window");
         }
+        self.expect_closing(id);
     }
 
     pub fn minimize_window(&mut self, id: WindowId) {

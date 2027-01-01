@@ -91,6 +91,10 @@ impl XwmHandler for Compositor {
             .expect("X11 events only arrive while its window manager runs")
     }
 
+    fn ping_acked(&mut self, _xwm: XwmId, surface: X11Surface, _timestamp: u32) {
+        self.x11_window_answered(&surface);
+    }
+
     fn new_window(&mut self, _xwm: XwmId, _window: X11Surface) {}
 
     fn new_override_redirect_window(&mut self, _xwm: XwmId, _window: X11Surface) {}

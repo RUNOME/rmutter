@@ -86,6 +86,11 @@ impl SwipeTracker {
         Some(Swipe::Moved { axis, steps })
     }
 
+    /// Returns which way the fingers go, once that is clear.
+    pub fn axis(&self) -> Option<SwipeAxis> {
+        self.axis
+    }
+
     fn forget_old(&mut self, now: InputTime) {
         let oldest = now.micros().saturating_sub(SPEED_WINDOW_MICROS);
         while self.recent.front().is_some_and(|(time, _)| *time < oldest) {

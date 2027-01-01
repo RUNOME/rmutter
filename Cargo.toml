@@ -1,6 +1,6 @@
 [package]
 name = "rmutter"
-version = "0.1.0"
+version = "0.1.1"
 description = "Wayland compositor library for the RUNOME shell"
 edition = "2024"
 rust-version = "1.100"

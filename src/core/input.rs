@@ -118,6 +118,8 @@ pub(crate) struct InputState {
     pub pulling_finger: Option<(TouchSlot, Point<f64, Logical>)>,
     /// The swipe of several fingers over the desktop.
     pub swipe: Option<SwipeTracker>,
+    /// Two fingers on a touchpad that may turn out to swipe.
+    pub two_fingers: Option<SwipeTracker>,
     pub touchscreen_size: Option<SurfaceSize>,
     pub pen_tablet_size: Option<SurfaceSize>,
     /// The mouse button a pen holds down for a program that does not know pens.
@@ -150,6 +152,7 @@ impl Default for InputState {
             long_press: None,
             pulling_finger: None,
             swipe: None,
+            two_fingers: None,
             touchscreen_size: None,
             pen_tablet_size: None,
             pen_button: None,
@@ -627,6 +630,7 @@ impl Compositor {
             }
         };
         self.activate_window(id);
+        self.expect_answer(id);
         if !self.input.is_super_down {
             if part == Some(FramePart::Title) && MouseButton::from_code(code) == MouseButton::Right {
                 self.show_menu(MenuPlace::Window(id), position);
@@ -980,6 +984,11 @@ impl Compositor {
                 .or_else(|| event.amount(axis).map(|amount| amount / PIXELS_PER_NOTCH))
                 .unwrap_or(0.0)
         };
+        let amount = |axis: Axis| event.amount(axis).unwrap_or_default();
+        let moved = Point::from((amount(Axis::Horizontal), amount(Axis::Vertical)));
+        if event.source() == AxisSource::Finger && self.follow_two_fingers(moved, event.time()) {
+            return;
+        }
         let position = self.shell_point(self.pointer.current_location());
         let is_used =
             self.with_shell(|shell, compositor| shell.scrolled(compositor, position, notches(Axis::Vertical)));

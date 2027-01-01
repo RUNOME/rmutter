@@ -121,6 +121,11 @@ pub trait Shell {
         false
     }
 
+    /// Returns whether two fingers on a touchpad that move sideways swipe here instead of scrolling.
+    fn swipes_with_two_fingers(&self) -> bool {
+        false
+    }
+
     /// Follows several fingers that swipe over the desktop.
     fn swiped(&mut self, _compositor: &mut Compositor, _swipe: Swipe) {}
 
@@ -148,6 +153,12 @@ pub trait Shell {
 
     /// Hears that a program gets the shortcuts of the desktop until the user presses Super and Escape.
     fn shortcuts_given(&mut self, _compositor: &mut Compositor) {}
+
+    /// Hears that the program of a window does not answer any more.
+    fn stopped_answering(&mut self, _compositor: &mut Compositor, _window: WindowId) {}
+
+    /// Hears that the program of a window answered, whether or not it was missed.
+    fn answers_again(&mut self, _window: WindowId) {}
 
     /// Returns whether X11 programs may run here.
     fn allows_x11(&self) -> bool {

@@ -3,19 +3,19 @@
 use smithay::{
     backend::input::{
         Event, GestureBeginEvent, GestureEndEvent, GesturePinchUpdateEvent, GestureSwipeUpdateEvent, InputBackend,
-        InputEvent,
+        InputEvent, InputTime,
     },
     input::pointer::{
         GestureHoldBeginEvent as HoldBegin, GestureHoldEndEvent as HoldEnd, GesturePinchBeginEvent as PinchBegin,
         GesturePinchEndEvent as PinchEnd, GesturePinchUpdateEvent as PinchUpdate, GestureSwipeBeginEvent as SwipeBegin,
         GestureSwipeEndEvent as SwipeEnd, GestureSwipeUpdateEvent as SwipeUpdate,
     },
-    utils::SERIAL_COUNTER,
+    utils::{Logical, Point, SERIAL_COUNTER},
 };
 
 use super::{
     state::Compositor,
-    swipe::{Swipe, SwipeTracker},
+    swipe::{Swipe, SwipeAxis, SwipeTracker},
 };
 
 /// Fewer fingers belong to the program under the pointer.
@@ -30,6 +30,28 @@ impl Compositor {
             self.with_shell(|shell, compositor| shell.swiped(compositor, swipe));
             self.queue_redraw();
         }
+    }
+
+    /// Lets two fingers that scroll sideways swipe where the shell wants that, and returns whether they did.
+    pub(super) fn follow_two_fingers(&mut self, scrolled: Point<f64, Logical>, time: InputTime) -> bool {
+        let is_wanted = self.with_shell(|shell, _| shell.swipes_with_two_fingers()) == Some(true);
+        let mut tracker = match self.input.two_fingers.take() {
+            Some(tracker) => tracker,
+            None if is_wanted => SwipeTracker::new(TOUCHPAD_STEP_PX.into()),
+            None => return false,
+        };
+        let has_left = scrolled == Point::default();
+        if has_left || !is_wanted {
+            let is_sideways = tracker.axis() == Some(SwipeAxis::Horizontal);
+            self.swipe_desktop(tracker.ended(time, !has_left).filter(|_| is_sideways));
+            return is_sideways;
+        }
+        // The content goes the other way than the view, for which a swipe stands.
+        let swipe = tracker.moved(Point::from((-scrolled.x, -scrolled.y)), time);
+        let is_sideways = tracker.axis() == Some(SwipeAxis::Horizontal);
+        self.input.two_fingers = Some(tracker);
+        self.swipe_desktop(swipe.filter(|_| is_sideways));
+        is_sideways
     }
 
     /// Handles a gesture, or returns the event if it is none.

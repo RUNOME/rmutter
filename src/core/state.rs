@@ -35,6 +35,7 @@ use smithay::{
 use tracing::{info, warn};
 
 use super::{
+    answers::WaitingAnswers,
     drag::Drag,
     input::InputState,
     placement::Insets,
@@ -170,7 +171,8 @@ pub struct Compositor {
     children: Vec<Child>,
     pub(super) input_method: Option<Client>,
     pub(crate) shell_text: ShellText,
-    redraw_timer: Option<RegistrationToken>,
+    redraw_timer: Option<(Instant, RegistrationToken)>,
+    pub(super) waiting_answers: WaitingAnswers,
     pub(crate) start_time: Instant,
 }
 
@@ -295,6 +297,7 @@ impl Compositor {
             input_method: None,
             shell_text: ShellText::default(),
             redraw_timer: None,
+            waiting_answers: WaitingAnswers::new(),
             start_time: Instant::now(),
         })
     }
@@ -359,9 +362,14 @@ impl Compositor {
         self.sharing.desktop_changed();
     }
 
-    /// Draws the screen again after a while, replacing the last request.
+    /// Draws the screen again after a while, or earlier if something else asked for that.
     pub fn redraw_after(&mut self, delay: Duration) {
-        if let Some(token) = self.redraw_timer.take() {
+        let due_at = Instant::now() + delay;
+        if let Some((earlier, token)) = self.redraw_timer.take() {
+            if earlier <= due_at {
+                self.redraw_timer = Some((earlier, token));
+                return;
+            }
             self.handle.remove(token);
         }
         let timer = self.handle.insert_source(Timer::from_duration(delay), |_, (), state| {
@@ -370,7 +378,7 @@ impl Compositor {
             TimeoutAction::Drop
         });
         match timer {
-            Ok(token) => self.redraw_timer = Some(token),
+            Ok(token) => self.redraw_timer = Some((due_at, token)),
             Err(error) => warn!(%error, "Could not schedule a redraw"),
         }
     }

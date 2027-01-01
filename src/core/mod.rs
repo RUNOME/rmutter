@@ -1,5 +1,6 @@
 //! Window management.
 
+mod answers;
 pub mod arrangement;
 pub mod bindings;
 pub mod capture;

@@ -12,7 +12,9 @@ use smithay::{
         wayland_server::protocol::{wl_output::WlOutput, wl_seat::WlSeat},
     },
     utils::{Logical, Point, Serial},
-    wayland::shell::xdg::{PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState},
+    wayland::shell::xdg::{
+        PopupSurface, PositionerState, ShellClient, ToplevelSurface, XdgShellHandler, XdgShellState,
+    },
 };
 use tracing::{debug, warn};
 
@@ -77,6 +79,10 @@ fn answer(toplevel: &ToplevelSurface) {
 impl XdgShellHandler for Compositor {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
         &mut self.protocols.xdg_shell
+    }
+
+    fn client_pong(&mut self, client: ShellClient) {
+        self.client_answered(&client);
     }
 
     fn new_toplevel(&mut self, surface: ToplevelSurface) {
