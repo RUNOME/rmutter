@@ -61,13 +61,23 @@ impl Compositor {
                 return Hold::Free;
             };
             let applies = |region: &RegionAttributes| region.contains(inside.to_i32_round());
-            if !constraint.region().is_none_or(applies) {
-                return Hold::Free;
-            }
             match &*constraint {
+                // The region of a lock only decides where it can begin.
                 PointerConstraint::Locked(_) => Hold::Locked,
-                PointerConstraint::Confined(confined) => Hold::Confined(confined.region().cloned()),
+                PointerConstraint::Confined(confined) if confined.region().is_none_or(applies) => {
+                    Hold::Confined(confined.region().cloned())
+                }
+                PointerConstraint::Confined(_) => Hold::Free,
             }
+        })
+    }
+
+    /// Returns whether a program keeps the pointer in place on its surface.
+    pub(crate) fn is_pointer_locked(&self, surface: &WlSurface) -> bool {
+        with_pointer_constraint(surface, &self.pointer, |constraint| {
+            constraint.is_some_and(|constraint| {
+                constraint.is_active() && matches!(&*constraint, PointerConstraint::Locked(_))
+            })
         })
     }
 

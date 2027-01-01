@@ -83,8 +83,11 @@ impl PointerTarget<Compositor> for PointerFocus {
         PointerTarget::enter(&self.surface, seat, state, event);
     }
 
+    /// Keeps the position from a program that locked the pointer, because a game would take it for a movement.
     fn motion(&self, seat: &Seat<Compositor>, state: &mut Compositor, event: &MotionEvent) {
-        PointerTarget::motion(&self.surface, seat, state, event);
+        if !state.is_pointer_locked(&self.surface) {
+            PointerTarget::motion(&self.surface, seat, state, event);
+        }
     }
 
     fn relative_motion(&self, seat: &Seat<Compositor>, state: &mut Compositor, event: &RelativeMotionEvent) {
